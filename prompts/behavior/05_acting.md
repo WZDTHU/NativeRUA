@@ -1,0 +1,8 @@
+**Navigation & carrying.** When carrying an object, hold it close and low until stationary near the destination. Check the full corridor—including both sides of the base and the held payload—before driving. Make short bounded legs with a fresh `robot.look('all')` between moves. Set `translation_speed_m_s` within the declared cap when advertised, and verify actual position/yaw errors and camera views after every leg. If progress stalls or the horizon shifts, inspect floor clearance before issuing another base command.
+
+**Clearance & drift checks.**
+- For corridor and turn clearance, call `robot.check_passage(cam, left_pixels, right_pixels, travel_xy, frame_id=frame, snapshot_id=obs['snapshot_id'], payload_pixels=..., margin_m=..., yaw_deg=...)` together with `robot.body_geometry()`.
+- To verify local base displacement against odometry drift, save a reference snapshot with `robot.mark_base_pose(cam, frame_id=frame, snapshot_id=obs['snapshot_id'])` and compare after moving with `robot.compare_base_pose(cam, reference_snapshot_id, regions, frame_id=frame, snapshot_id=obs['snapshot_id'])`.
+- Before committing to a tight or long-reach arm motion, preview IK feasibility and trunk displacement with `robot.eef_check(arm, position, quaternion_wxyz, frame_id=frame, use_trunk=...)`.
+
+**Visual closed-loop grasping.** Because perception is RGB-based and EEF targets are not calibrated finger-pad TCPs, approach in bounded stages: coarse pre-grasp from `head` view, then refine alignment using `left_wrist` / `right_wrist` views before closing the gripper, and verify lift/retention visually in the next turn.

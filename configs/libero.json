@@ -1,0 +1,50 @@
+{
+  "backend": {
+    "name": "libero",
+    "python": "/path/to/conda/envs/agenticroborl/bin/python",
+    "source": "/path/to/LIBERO-PRO/libero",
+    "gpu_uuid": "<YOUR_GPU_UUID>",
+    "env": {
+      "MUJOCO_GL": "egl",
+      "PYOPENGL_PLATFORM": "egl"
+    },
+    "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+    ],
+    "width": 256,
+    "height": 256,
+    "depth": false,
+    "control_hz": 20
+  },
+  "task": {
+    "suite": "libero_spatial",
+    "task_id": 0,
+    "task_order_index": 0
+  },
+  "init": {
+    "index": 0,
+    "seed": 0
+  },
+  "protocol": {
+    "max_native_actions": 220,
+    "settle_steps": 10,
+    "budget_includes_settle": false,
+    "native_horizon": 1000,
+    "stop_on_native_success": true
+  },
+  "harness": {
+    "max_model_turns": 60,
+    "actor_wall_timeout_s": 1800,
+    "max_context_images": 16,
+    "python_timeout_s": 120,
+    "linear_speed_m_s": 0.25,
+    "angular_speed_rad_s": 1.8,
+    "gripper_timeout_s": 0.4,
+    "stall_timeout_s": 0.6,
+    "skills": false,
+    "images_low": 12,
+    "stagnation_mode": "enforce"
+  },
+  "observation_profile": "native_rgb_calibration"
+}

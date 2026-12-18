@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+runs/
+work/
+tests/
+projects/d2c/tests/
+projects/sft/test_sft.py

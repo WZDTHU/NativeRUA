@@ -1,0 +1,36 @@
+{
+  "benchmark": "robotwin",
+  "backend": {
+    "name": "robotwin",
+    "python": "/path/to/robotwin_env/bin/python",
+    "source": "/path/to/RoboTwin",
+    "depth": false,
+    "gpu_uuid": "<YOUR_GPU_UUID>"
+  },
+  "task": {
+    "name": "click_bell",
+    "mode": "clean",
+    "task_config": "demo_clean"
+  },
+  "init": {
+    "index": 0,
+    "seed": 100000
+  },
+  "protocol": {
+    "step_limit": 400,
+    "stop_on_native_success": true
+  },
+  "harness": {
+    "max_model_turns": 40,
+    "actor_wall_timeout_s": 1500,
+    "max_context_images": 16,
+    "images_low": 12,
+    "images_bytes_max": 10000000,
+    "python_timeout_s": 120,
+    "prompt_profile": "closed-book",
+    "skills": false,
+    "ladder": false,
+    "depth": false
+  },
+  "observation_profile": "native_rgb_calibration"
+}

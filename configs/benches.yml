@@ -1,0 +1,24 @@
+# NativeRUA agent settings for python -m nativerua.adapters._common.run (RoboCasa, BEHAVIOR, ...).
+# Each benchmark sets its own defaults first; values here override them, NATIVERUA_<NAME> env vars
+# override these, and --set NAME=VALUE overrides all.
+
+# An OpenAI-compatible chat endpoint. The key is read from api_key_file when it exists, else from
+# $OPENAI_API_KEY; it never reaches the process that runs the model's code nor the simulator.
+api_base: https://api.example.com/v1
+api_key_file: ~/.config/nativerua/api-key
+model: Qwen/Qwen3.5-9B
+reasoning_effort: high
+max_tokens: 8192
+stream: true
+# Whether skills/<bench>/<task>.md is added to the card (the system prompt is prompts/<bench>/)
+skills: false
+
+nudges: 3
+# Rolling image observation window
+images_max: 20
+images_low: 14
+images_bytes_max: 10000000
+jpeg_quality: 90
+cell_cpu_s: 120
+cell_idle_s: 150
+cell_total_s: 1800

@@ -1,0 +1,463 @@
+# Incorporated from NativeRUA e0190ddb, Apache-2.0; source: nativerua/robot/host.py.
+# Algorithm lineage and integration changes: docs/source-manifest.json.
+"""The host side of ``robot.*``: owns the motion driver, the cameras and the perception tools.
+
+``dispatch`` is what the kernel calls for every robot call a cell makes.  Arguments come from the
+sandbox: they are checked here, and errors the model should see come back as
+:class:`~nativerua.core.runtime.kernel.CallFailed`.  When the episode ends during a call, the call answers
+:class:`~nativerua.core.runtime.kernel.Stop` and so does every later one.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Callable, TYPE_CHECKING
+
+import numpy as np
+
+from nativerua.robot.errors import Refused
+from nativerua.core.runtime.kernel import CallFailed
+from nativerua.core.runtime.kernel import Stop
+from nativerua.robot.control.driver import Driver
+from nativerua.robot.control.driver import EpisodeOver
+from nativerua.robot.control.driver import MotionError
+from nativerua.robot.control.driver import Solid
+from nativerua.robot.control.driver import display_angles
+from nativerua.robot.control.chain import slide
+from nativerua.robot.control.rig import ROBODOJO
+from nativerua.robot.control.rig import Rig
+from nativerua.robot.state import CAMERAS
+from nativerua.robot.state import Snapshot
+from nativerua.robot.state import parse_obs
+if TYPE_CHECKING:
+    from nativerua.adapters.robodojo.xpl.bridge import Bridge
+from nativerua.robot import results as R
+from nativerua.robot.perception import overlay
+from nativerua.robot.perception.cameras import cameras_for
+from nativerua.robot.perception.cameras import check_cam
+
+PUBLIC = ("goto", "goto_points", "rotate_around_pivot", "park", "gripper", "home", "hold", "wait", "find", "measure",
+          "to_world", "to_pixel", "project_pixels", "task", "state", "image", "look", "camera", "things")
+#: The calls that may close a hand on something or let go of it (see RobotHost._carry).
+MOTIONS = ("goto", "goto_points", "rotate_around_pivot", "park", "gripper", "home", "hold", "wait")
+
+
+def describe_verdict(verdict: dict | None) -> str:
+    v = verdict or {}
+    if v.get("abandoned"):
+        return "the evaluation stopped this episode"
+    if v.get("success"):
+        return "the environment reports SUCCESS: the task is complete"
+    if v.get("step_limit") is not None and v.get("step") is not None and v["step"] >= v["step_limit"]:
+        return f"the step budget is used up ({v['step']} of {v['step_limit']}); the episode is over"
+    return "the episode is over"
+
+
+class RobotHost:
+    def __init__(self, bridge: Bridge | None, first: Snapshot, *, scene=None,
+                 log: Callable[[dict], None] | None = None,
+                 attach: Callable[[str, np.ndarray, str], None] | None = None,
+                 on_step: Callable[[int, dict, dict], None] | None = None, speed=None, rig: Rig = ROBODOJO):
+        self.bridge = bridge
+        self.snap = first
+        #: per camera, the snapshot of the latest picture the model has seen (the start pictures, then
+        #: robot.look's from earlier turns): to_world checks picked pixels against it
+        self.shown: dict[str, Snapshot] = dict.fromkeys(first.images, first)
+        self.looked: dict[str, Snapshot] = {}
+        self.log = log or (lambda event: None)
+        self.attach = attach or (lambda kind, image, caption: None)
+        self.on_step = on_step or (lambda seq, obs, action: None)
+        self.rig = rig
+        self.driver = Driver(self, first, log=self.log, speed=speed, rig=rig)
+        self.scene = scene
+        self.verdict: dict | None = None
+        #: the perception told when a hand closes on something and lets go (see _carry), if any
+        self.carry = None
+        if scene is not None:
+            self.bind_scene(scene)
+
+    def bind_scene(self, scene) -> None:
+        """Give the perception its pictures (RoboDojo's Scene reads them from this host), and tell it what
+        the hands carry."""
+        scene.bind(self)
+        self.carry = scene
+
+    # -- what a benchmark other than RoboDojo answers differently --------------------------------
+    def over(self) -> bool:
+        """Whether the episode has ended."""
+        return self.verdict is not None or self.bridge.over
+
+    def over_reason(self) -> str:
+        if self.verdict is None:
+            self.verdict = self.bridge.verdict or {}
+        return describe_verdict(self.verdict)
+
+    def pictures_now(self, cams=None) -> dict[str, np.ndarray]:
+        """The cameras' latest pictures (``cams``: those needed, when not all)."""
+        return self.snap.images
+
+    def cameras_now(self, cams=None) -> dict:
+        """The camera models of those pictures."""
+        return cameras_for(self.snap)
+
+    # -- the driver's link to the simulator ------------------------------------------------------
+    def act(self, action: dict) -> Snapshot:
+        seq, obs = self.bridge.act(action)
+        self.snap = parse_obs(obs, seq, previous=self.snap)
+        self.on_step(seq, obs, action)
+        return self.snap
+
+    # -- dispatch ----------------------------------------------------------------------------------
+    def dispatch(self, name: str, args: tuple, kwargs: dict) -> Any:
+        if self.over():
+            raise Stop(self.over_reason())
+        if name not in PUBLIC:
+            raise CallFailed("RobotError", f"robot has no '{name}'")
+        method = getattr(self, "_" + name)
+        start_step, start_actions = self.snap.step, self.driver.actions
+        hands = self._hands() if self.carry is not None and name in MOTIONS else None
+        defer = name in MOTIONS and hasattr(self.bridge, "begin_deferred_capture")
+        if defer:
+            self.bridge.begin_deferred_capture()
+        try:
+            return method(*args, **kwargs)
+        except EpisodeOver as exc:
+            # name the call it ended in: R0 and R1 ended 6 of 6 successes inside home(), which printed
+            # nothing, and three analyses took them for successes "at the lift before homing"
+            self.verdict = exc.verdict or {}
+            end = self.verdict.get("step")
+            into = (end - start_step if end is not None and start_step is not None
+                    else self.driver.actions - start_actions)
+            self.log({"kind": "verdict", "during": name, "step": end, "into": into})
+            raise Stop(f"{self.over_reason()} (during robot.{name}(), {into} steps into it)") from None
+        except R.NotFound as exc:
+            raise CallFailed("NotFound", str(exc)) from None
+        except (MotionError, Refused) as exc:
+            raise CallFailed("ValueError", str(exc)) from None
+        except TypeError as exc:
+            if "argument" in str(exc):
+                raise CallFailed("TypeError", f"robot.{name}: {exc}") from None
+            raise
+        finally:
+            if defer:
+                seq, obs = self.bridge.end_deferred_capture()
+                if obs is not None:
+                    self.snap = parse_obs(obs, seq, previous=self.snap)
+            if hands is not None:
+                self._carry(hands)
+
+    def _hands(self) -> dict:
+        """Per arm, what tells a close or a let-go: (grasp pose, whether the fingers close, whether they
+        hold, the latest close that caught something)."""
+        d = self.driver
+        return {arm: (d.grasp_pose(arm), d.squeezing(arm), d.holding(arm) is True, d.caught[arm])
+                for arm in self.rig.arms}
+
+    def _carry(self, before: dict) -> None:
+        """Tell the perception what a motion did with the hands: let go (the fingers opened - as the motion
+        started -, what they held slipped out, or they closed anew) and closed on something."""
+        d = self.driver
+        for arm, (start, squeezing, holding, caught) in before.items():
+            opened = squeezing and not d.squeezing(arm)
+            anew = d.caught[arm] is not caught
+            if opened or anew or (holding and d.holding(arm) is not True):
+                self.carry.released(start if opened else d.grasp_pose(arm), arm)
+            if anew and d.grasped[arm]:
+                held = d.held_thing[arm]
+                self.carry.grasped(d.grasp_pose(arm), arm, held[0] if held is not None else None)
+
+    # -- motion ------------------------------------------------------------------------------------
+    def _goto(self, arm, xyz=None, *, by=None, pitch=None, yaw=None, roll=None, grip=None, path="auto",
+              dry_run=False, contact=False, gentle=False):
+        move = self.driver.goto(arm, None if xyz is None else point_of(xyz), by=by, pitch=_num(pitch, "pitch"),
+                                yaw=_num(yaw, "yaw"), roll=_num(roll, "roll"), grip=grip, path=path,
+                                dry_run=bool(dry_run), things=self._solids(), contact=bool(contact),
+                                gentle=bool(gentle))
+        if not move.moved and not move.dry_run:
+            # refused: the cell stops here (unless it catches NotExecuted), so that its next motions
+            # do not run from the wrong place
+            raise CallFailed("NotExecuted", str(move))
+        # the same when the move ran but something stopped it, or what it held slipped out (R1: cells
+        # went on to open, place or press from there)
+        if move.halt == "Dropped":
+            rest = ("the rest of the motion and the cell were skipped - look where it went" if move.skipped else
+                    "the rest of the cell was skipped so you can look")
+            raise CallFailed("Dropped", f"{move}\n{rest}")
+        if move.halt == "Blocked":
+            raise CallFailed("Blocked", f"{move}\nthe move ran; the rest of the cell was skipped so you can look")
+        return move
+
+    def _gripper(self, arm, opening):
+        grip = self.driver.gripper(arm, opening, things=self._solids())
+        # an open that left the fingers on what they held (the lift that follows would take it along), or a
+        # close on the open fingertips' rest
+        if grip.halt == "Blocked":
+            raise CallFailed("Blocked", f"{grip}\nthe rest of the cell was skipped so you can look")
+        return grip
+
+    def _goto_points(self, arm, target_points, orientation_point, *, region="pad", grip=None, path="auto",
+                     dry_run=False, contact=False, gentle=False):
+        from nativerua.robot.perception import vlm_geom
+
+        try:
+            xyz, pitch, yaw, roll = vlm_geom.pose_from_points(target_points, orientation_point, region=region)
+        except ValueError as exc:
+            raise Refused(f"goto_points: {exc}") from None
+        return self._goto(arm, xyz, pitch=pitch, yaw=yaw, roll=roll, grip=grip, path=path,
+                          dry_run=dry_run, contact=contact, gentle=gentle)
+
+    def _rotate_around_pivot(self, arm, *, axis_world, angle_deg, pivot_xyz, grip=None, path="auto",
+                             dry_run=False, contact=False, gentle=False):
+        from nativerua.robot.perception import vlm_geom
+
+        state = self._state()
+        if arm not in state.arms:
+            raise Refused(f"rotate_around_pivot: arm must be one of {', '.join(self.rig.arms)}, not {arm!r}")
+        arm_st = state.arms[arm]
+        try:
+            xyz, pitch, yaw, roll = vlm_geom.pivot_pose(arm_st.at, *arm_st.angles,
+                                                        axis_world=axis_world, angle_deg=angle_deg,
+                                                        pivot_xyz=pivot_xyz)
+        except ValueError as exc:
+            raise Refused(f"rotate_around_pivot: {exc}") from None
+        return self._goto(arm, xyz, pitch=pitch, yaw=yaw, roll=roll, grip=grip, path=path,
+                          dry_run=dry_run, contact=contact, gentle=gentle)
+
+    def _park(self, arm="both"):
+        return self._home(arm)
+
+    def _home(self, arm="both"):
+        res = self.driver.home(arm)
+        if not self.over():
+            res.notes.append("episode is still running (you are still receiving observations => task is NOT complete yet): call robot.look('head') to inspect what is not yet in place or oriented properly, fix it, and home again")
+        return res
+
+    def _hold(self, n=1):
+        return self._wait(n)
+
+    def _wait(self, n=1):
+        try:
+            n = int(n)
+        except (TypeError, ValueError):
+            raise Refused("wait(n): n is a whole number of steps, 1..200") from None
+        steps = self.driver.wait(n)
+        return R.Waited(steps=steps, steps_left=self.snap.steps_left, step_s=self.rig.step_s)
+
+    # -- perception ------------------------------------------------------------------------------
+    def _need_scene(self):
+        if self.scene is None:
+            from nativerua.robot.perception.rgb.scene import Scene
+
+            self.scene = Scene("", log=self.log)
+            self.bind_scene(self.scene)
+        return self.scene
+
+    def _find(self, cam="head", text=None, *, at=None, points=None, labels=None, box=None):
+        return self._need_scene().find(check_cam(cam), text, at=at, points=points, labels=labels, box=box)
+
+    def _measure(self, target, *, cams="auto"):
+        return self._need_scene().measure(target, cams=cams)
+
+    def _to_world(self, cam, xy, *, z=None, pair=None):
+        from nativerua.robot.perception.spots import to_world
+
+        return to_world(self, check_cam(cam), xy, z=z, pair=pair)
+
+    def _to_pixel(self, xyz, cam="head", *, frame_id=None):
+        if isinstance(xyz, str) and not isinstance(cam, str):
+            xyz, cam = cam, xyz
+        cam = check_cam(cam)
+        if isinstance(xyz, np.ndarray) and xyz.ndim == 2 and xyz.shape[1] == 3:
+            return [self._to_pixel(row, cam) for row in xyz]
+        if isinstance(xyz, (list, tuple)) and len(xyz) > 0 and isinstance(xyz[0], (list, tuple, np.ndarray, R.Spot, R.Thing, R.ArmStatus)):
+            if isinstance(xyz[0], (R.Spot, R.Thing, R.ArmStatus)):
+                return [self._to_pixel(row, cam) for row in xyz]
+            arr = np.asarray(xyz, dtype=float)
+            if arr.ndim == 2 and arr.shape[1] == 3:
+                return [self._to_pixel(row, cam) for row in xyz]
+        px = self.cameras_now([cam])[cam].pixel(point_of(xyz))
+        return None if px is None else (round(px[0], 1), round(px[1], 1))
+
+    def _things(self):
+        if self.scene is None:
+            return R.ThingList()
+        return R.ThingList(self.scene.things())
+
+    def _solids(self) -> list[Solid]:
+        """The measured Things as upright boxes, for goto to check its path against (not those measured
+        in a hand, which have moved with it)."""
+        if self.scene is None:
+            return []
+        solids = []
+        for t in self.scene.things():
+            if not t.found or t.center_xyz is None or t.size is None or t.top is None or t.on.startswith("held"):
+                continue
+            length, width, height = (float(v) for v in t.size)
+            ring = t.round or t.grip_yaw is None
+            solids.append(Solid(id=t.id, label=t.label, center=(float(t.center_xyz[0]), float(t.center_xyz[1])),
+                                half=(length / 2, (length if ring else width) / 2),
+                                heading=0.0 if t.grip_yaw is None else float(t.grip_yaw) - 90.0, round=ring,
+                                bottom=float(t.on_z) if t.on_z is not None else float(t.top) - height,
+                                top=float(t.top), views=len(t.views), step=t.step))
+        return solids
+
+    # -- reading ---------------------------------------------------------------------------------
+    def _task(self):
+        start = {}
+        for arm in self.rig.arms:
+            pose = self.driver.start_pose[arm]
+            start[arm] = (tuple(round(float(v), 3) for v in pose[:3, 3]), display_angles(pose[:3, :3]))
+        return R.TaskInfo(instruction=self.snap.instruction, step=self.snap.step, step_limit=self.snap.step_limit,
+                          start=start, task_name=self.snap.info.get("task_name"),
+                          detailed_instruction=getattr(self.snap, "detailed_instruction", None))
+
+    def _state(self):
+        arms = {}
+        for arm in self.rig.arms:
+            reading = self.snap.arms[arm]
+            pose = slide(reading.flange, self.rig.grasp_reach)
+            dist, turn = self.driver.home_offset(arm)
+            arms[arm] = R.ArmStatus(arm=arm, at=tuple(round(float(v), 4) for v in pose[:3, 3]),
+                                    angles=display_angles(pose[:3, :3]), gripper=round(float(reading.gripper), 3),
+                                    goal=float(self.driver.grip_goal[arm]), holding=self.driver.holding(arm),
+                                    joints=tuple(round(float(v), 4) for v in reading.joints),
+                                    home_dist_m=dist, home_turn_deg=turn)
+        return R.Status(step=self.snap.step, step_limit=self.snap.step_limit, arms=arms)
+
+    def _image(self, cam="head"):
+        cam = check_cam(cam)
+        image = self.pictures_now([cam]).get(cam)
+        if image is None:
+            raise Refused(f"no {cam} picture in the latest observation")
+        return image.copy()
+
+
+
+
+
+    def _camera(self, cam="head"):
+        cam = check_cam(cam)
+        return self.cameras_now([cam])[cam].info()
+
+    def _look(self, cams="head", *, grid=False, marks=None, masks=None, crop=None, zoom=None, tile=False, note=None):
+        names = list(CAMERAS) if cams in ("all", None) else [cams] if isinstance(cams, str) else list(cams)
+        names = [check_cam(c) for c in names]
+        if not names:
+            raise Refused("look: name at least one camera")
+        if crop is not None and len(names) > 1:
+            raise Refused("look: crop applies to one camera at a time")
+        cams_now = self.cameras_now(names)
+        pictures = self.pictures_now(names)
+        rendered, notes = [], []
+        for cam in names:
+            image = pictures.get(cam)
+            if image is None:
+                notes.append(f"no {cam} picture")
+                continue
+            outlines = self._outlines(masks, cam)
+            camera = cams_now[cam]
+            use_grid = bool(grid) or (crop is not None)
+            img, more = overlay.render(image, cam=cam, grid=use_grid, marks=marks, outlines=outlines, crop=crop,
+                                       zoom=zoom, project=lambda p, c=camera: c.pixel(point_of(p)))
+            rendered.append((cam, img))
+            notes += more
+        if not rendered:
+            raise Refused("look: none of those pictures is available")
+        self.looked.update(dict.fromkeys((c for c, _ in rendered), self.snap))
+        extras = [w for w, on in (("grid", bool(grid) or (crop is not None)), ("marks", marks), ("outlines", masks), ("crop", crop)) if on]
+        what = ", ".join(c for c, _ in rendered) + (f" ({', '.join(extras)})" if extras else "")
+        for cam, img in rendered:
+            c_obj = cams_now[cam]
+            pos = tuple(round(float(v), 3) for v in c_obj.position)
+            look_dir = tuple(round(float(v), 3) for v in c_obj.axis)
+            right_dir = tuple(round(float(v), 2) for v in c_obj.pose[:3, 0])
+            up_dir = tuple(round(float(v), 2) for v in c_obj.pose[:3, 1])
+            res_str = ("crop on full 640x480px (grid labels are direct FULL-IMAGE (u,v) pixel coords; do NOT divide by zoom)"
+                       if crop is not None else f"native {img.shape[1]}x{img.shape[0]}px")
+            pinch_str = ""
+            if "wrist" in cam:
+                try:
+                    arm_key = "left" if "left" in cam else ("right" if "right" in cam else next(iter(self.snap.arms)))
+                    arm_rd = self.snap.arms.get(arm_key)
+                    if arm_rd is not None:
+                        tcp_p = np.asarray(self.driver.grasp_pose(arm_key)[:3, 3] if hasattr(self, "driver") else arm_rd.flange[:3, 3], float)
+                        tz = float(getattr(self, "table_z", 0.0))
+                        p_tcp_px = c_obj.pixel(tcp_p)
+                        p_tbl_px = c_obj.pixel(np.array([tcp_p[0], tcp_p[1], tz], float))
+                        parts_px = []
+                        if p_tcp_px is not None:
+                            parts_px.append(f"pinch_px=({int(round(p_tcp_px[0]))},{int(round(p_tcp_px[1]))})")
+                        if p_tbl_px is not None:
+                            parts_px.append(f"table_below_tcp_px=({int(round(p_tbl_px[0]))},{int(round(p_tbl_px[1]))})")
+                        if parts_px:
+                            pinch_str = " | " + " ".join(parts_px)
+                except Exception:
+                    pass
+            cam_meta = (f"{res_str} | cam_at={pos} looking={look_dir} "
+                        f"img_right={right_dir} img_up={up_dir}{pinch_str}")
+            cap = (f"look: {cam}" + (f" ({', '.join(extras)})" if extras else "")
+                   + f" [{cam_meta}]" + (f" — {note}" if note else ""))
+            self.attach("look", img, cap)
+            notes.append(f"{cam}: {cam_meta}")
+        try:
+            st = self._state()
+            notes.append("proprioception: " + " | ".join(str(st).splitlines()))
+        except Exception:
+            pass
+        if not self.over():
+            notes.append("status: still receiving observations => task is NOT complete yet")
+        return R.Picture(cams=[c for c, _ in rendered], what=what, notes=notes)
+
+    def pictures_shown(self) -> None:
+        """The pictures robot.look took this turn, and the turn's results, have reached the model."""
+        self.shown.update(self.looked)
+        self.looked = {}
+        self.driver.new_turn()
+
+    def _outlines(self, masks, cam: str) -> list[tuple[np.ndarray, str]]:
+        if masks is None:
+            return []
+        items = R.mask_items(masks)
+        out = []
+        for item in items:
+            if isinstance(item, R.Mask):
+                if item.cam == cam:
+                    out.append((item.pixels, f"#{item.id} {item.label}"))
+            elif isinstance(item, R.Thing):
+                m = item.masks.get(cam)
+                if m is not None:
+                    out.append((m.pixels, f"T{item.id} {item.label}"))
+            else:
+                raise Refused("look(masks=...): give Masks (from find), Things (from measure) or a Thing's .masks")
+        return out
+
+
+def point_of(value) -> np.ndarray:
+    """A world point from a tuple, an array, a Spot or a Thing (its centre)."""
+    if isinstance(value, R.Thing):
+        value = value.center
+    elif isinstance(value, R.Spot):
+        if value.xyz is None:
+            raise R.NotFound(f"the Spot has no world point: {value.warning}")
+        value = value.xyz
+    elif isinstance(value, R.ArmStatus):
+        value = value.at
+    try:
+        p = np.asarray(value, float).reshape(-1)
+    except (TypeError, ValueError):
+        raise Refused("a world point is three numbers (x, y, z) in metres") from None
+    if p.size != 3 or not np.all(np.isfinite(p)):
+        raise Refused("a world point is three numbers (x, y, z) in metres")
+    return p
+
+
+def _num(v, name: str):
+    if v is None:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        raise Refused(f"{name} is a number of degrees") from None
+    if not math.isfinite(f):
+        raise Refused(f"{name} is a number of degrees")
+    return f

@@ -1,0 +1,55 @@
+{
+  "benchmark": "robodojo",
+  "backend": {
+    "name": "robodojo",
+    "python": "/path/to/env/bin/python",
+    "source": "/path/to/RoboDojo",
+    "depth": false,
+    "calibration": true,
+    "max_ik_joint_delta_rad": 1.0,
+    "gpu_uuid": "<YOUR_GPU_UUID>",
+    "library_dirs": [
+      "/usr/lib/x86_64-linux-gnu"
+    ],
+    "startup_timeout_s": 600,
+    "request_timeout_s": 180,
+    "env": {
+      "OMNI_KIT_ACCEPT_EULA": "YES"
+    },
+    "cache_root": "/tmp",
+    "startup_trace_interval_s": 0,
+    "derived_cache_root": "/tmp/nativerua-derived-data-cache",
+    "rgb_transport": "inline"
+  },
+  "task": {
+    "name": "general_pickup"
+  },
+  "init": {
+    "layout_path": "/path/to/RoboDojo/Assets/Eval_Layout/RoboDojo/arx_x5/0/general_pickup_0.json",
+    "sha256": "7a3ecf189e248f99a75ef8f6fdbe7fca85795846d67e9fd7f2d74954c8e78dda",
+    "layout_group": 0,
+    "layout_id": 0
+  },
+  "protocol": {
+    "profile": "official",
+    "native_success_termination": true,
+    "position_tolerance_m": 0.005,
+    "rotation_tolerance_rad": 0.05,
+    "snapshot_period_s": 0.0
+  },
+  "harness": {
+    "max_model_turns": 80,
+    "actor_wall_timeout_s": 1800,
+    "max_context_images": 16,
+    "python_timeout_s": 120,
+    "linear_speed_m_s": 0.25,
+    "angular_speed_rad_s": 1.8,
+    "gripper_timeout_s": 0.4,
+    "stall_timeout_s": 0.6,
+    "skills": false,
+    "images_low": 12,
+    "stagnation_mode": "enforce",
+    "ladder": false
+  },
+  "observation_profile": "pure_rgb"
+}

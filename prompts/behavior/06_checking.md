@@ -1,0 +1,5 @@
+**Feedback & recovery.** Always inspect `motion = receipt['motion']`: check `reached`, `stop_reason`, `executed_steps`, and actual pose/joint errors against tolerances (do not read `receipt.get('reached')`). Also check `receipt['after']['coordinate_frame']` and `native_actions_delta`; if `coordinate_frame` changed, rebuild `robot.capabilities()` and refresh `robot.look('all')`.
+
+`motion['ik']['solution_found']` reports model feasibility, not physical arrival. An initial `ik_not_found_within_budget` with zero executed actions means no physical move ran—recheck reachability, orientation, or explicit `use_trunk=True` via `eef_check`. `ik_rebase_not_found_within_budget` may follow partial motion: inspect after-state, executed steps, and errors, then refresh observations before acting.
+
+Unconfirmed or `False` `reached` status must be treated as unverified. Never replay an ambiguous command or substitute the task goal. Use `robot.hold(n)` to let contact settle when needed (calling `look` does not advance physics). Arrival, stall, or apparent touching do not prove activation or task completion.

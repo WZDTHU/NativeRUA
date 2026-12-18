@@ -1,0 +1,26 @@
+{
+  "api": "openai",
+  "api_base": "http://127.0.0.1:18080/v1",
+  "base_url": "http://127.0.0.1:18080/v1",
+  "api_key_env": "NATIVERUA_MODEL_API_KEY",
+  "model": "deepseek-v4.1-flash",
+  "context_window_tokens": 262144,
+  "max_tokens": 16384,
+  "temperature": 1.0,
+  "top_p": 0.95,
+  "tool_choice": "required",
+  "history_reasoning": true,
+  "retries": 3,
+  "context_reprojection_retries": 1,
+  "compact_progress_history": true,
+  "deduplicate_images": true,
+  "request_timeout_s": 900.0,
+  "extra_body": {
+    "chat_template_kwargs": {
+      "enable_thinking": true,
+      "drop_thinking": false,
+      "reasoning_effort": "low"
+    },
+    "top_p": 0.95
+  }
+}

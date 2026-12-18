@@ -1,0 +1,38 @@
+NativeRUA Third-Party Attributions and Notices
+
+NativeRUA builds upon open-source robotics simulators, robot descriptions, and
+general-purpose agent-harness ideas. All simulator backends remain external
+runtime dependencies and are not redistributed in this repository.
+
+RoboDojo (MIT License, Copyright (c) 2026 RoboDojo Contributors)
+  - Static kinematic constants and robot-mask mesh data for the dual-arm ARX X5
+    tabletop rig are derived from RoboDojo's public ARX X5 robot description
+    (X5A.urdf and meshes) and public scene geometry.
+  - NativeRUA interfaces with RoboDojo strictly through its public RGB images,
+    proprioceptive joint/flange state, official task instruction, and official
+    Detail Description without any task-specific skills, rollout-tuned constants,
+    or privileged simulator state.
+
+PyRUA-Lean (Apache License 2.0, Copyright 2026 PyRUA-Lean Contributors)
+  - General-purpose design concepts for Python-REPL robot control, multi-view
+    pure-RGB geometric estimation with robot-mask exclusion, dry-run reachability
+    checks, and general tabletop manipulation guidance.
+
+RoboTwin 2.0 (MIT License, Copyright (c) 2025 Tianxing Chen)
+  - src/nativerua/assets/robotwin_aloha_arms.urdf holds the kinematic arm chains
+    for RoboTwin's aloha-agilex embodiment (derived from
+    arx5_description_isaac.urdf).
+  - src/nativerua/adapters/robotwin runs RoboTwin's tasks, controllers, cameras,
+    and evaluation splits via the external RoboTwin runtime.
+
+LIBERO and LIBERO-PRO (MIT License)
+  - src/nativerua/adapters/libero runs LIBERO and LIBERO-PRO suites via external
+    LIBERO packages using official controllers, step limits, and goal checks.
+
+RoboCasa and robosuite (MIT License)
+  - src/nativerua/adapters/robocasa interfaces with external RoboCasa and
+    robosuite environments and official controllers.
+
+BEHAVIOR-1K / OmniGibson (MIT License)
+  - src/nativerua/adapters/behavior interfaces with external BEHAVIOR-1K /
+    OmniGibson environments.
