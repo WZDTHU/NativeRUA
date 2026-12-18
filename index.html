@@ -1,0 +1,1113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Native-RUA: Learning to Use Robots Beyond Action Policies</title>
+  <meta name="description" content="Native-RUA applies data-driven post-training to a single pure-RGB 9B VLM to unify 3D spatial grounding, online reasoning, and closed-loop physical control without external modules or task-specific skills.">
+  <meta name="keywords" content="Native-RUA, Robot-Use Agent, Embodied AI, Pure RGB Manipulation, RoboDojo, RoboTwin 2.0, LIBERO">
+
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Native-RUA: Learning to Use Robots Beyond Action Policies">
+  <meta property="og:description" content="Single pure-RGB 9B VLM for closed-loop robotic manipulation: 52.9% w/o Open (51.3% All 5-Dim) on RoboDojo, 63.2% clean-only Avg on RoboTwin 2.0, 84.4% 3-bench Avg on LIBERO (19,930 eps), and 1,009.7 tok/s on a single RTX 5090.">
+  <meta property="og:url" content="https://wzdthu.github.io/NativeRUA/">
+  <meta property="og:image" content="https://wzdthu.github.io/NativeRUA/static/images/teaser.png">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="static/css/nativerua.css">
+  <script defer src="static/js/page.js"></script>
+  <script defer src="static/js/charts.js"></script>
+</head>
+<body>
+
+  <a class="skip-link" href="#main-content">Skip to content</a>
+
+  <main id="main-content" tabindex="-1">
+
+    <header class="hero" id="top">
+      <div class="container">
+        <h1 class="publication-title">
+          <span>Native-RUA</span>: Learning to Use Robots
+          <span class="title-continuation">Beyond Action Policies</span>
+        </h1>
+        <p class="publication-authors">
+          <span class="author-name">Zidong Wang</span>,
+          <span class="author-name">Bolun Wang</span>,
+          <span class="author-name">Zile Wang</span>,
+          <span class="author-name">Runjia Qian</span>,
+          <span class="author-name">Guanjie Chen</span>,
+          <span class="author-name">Fan Xie</span>,
+          <span class="author-name">Xiaoyang Tang</span>,
+          <span class="author-name">Yaokun Li</span>,
+          <span class="author-name">Yuhan Zhou</span>,
+          <span class="author-name">Xingyu Lai</span>,
+          <span class="author-name">Zeyu Lu</span>,
+          <span class="author-name">Xiangyuan Xue</span>,
+          <span class="author-name">Fan Wu</span>,
+          <span class="author-name">Yunyi Li</span>,
+          <span class="author-name">Zexiang Liu</span>,
+          <span class="author-name">Fei Kang</span>,
+          <span class="author-name">Mengyin An</span>,
+          <span class="author-name">Yaohui Wang</span>,
+          <span class="author-name">Wanli Ouyang</span>,
+          <span class="author-name">Yang Liu</span>,
+          <span class="author-name">Yangguang Li</span>
+        </p>
+        <p class="publication-contact">
+          <a href="mailto:wangzd2022@gmail.com">wangzd2022@gmail.com</a>
+        </p>
+        <p class="publication-lead">
+          A single vision-language model writes Python subgoals from RGB views,
+          then uses fresh images and execution feedback to decide its next move.
+        </p>
+        <div class="publication-links">
+          <a href="https://arxiv.org/abs/2612.28879" target="_blank" rel="noopener">Paper (arXiv)</a>
+          <a href="https://github.com/WZDTHU/NativeRUA" target="_blank" rel="noopener">Code</a>
+          <a href="https://huggingface.co/collections/Good-Fellow/nativerua" target="_blank" rel="noopener">
+            <img src="static/images/logos/hf.svg" alt="" width="17" height="17"> Models
+          </a>
+          <a href="https://huggingface.co/datasets/Good-Fellow/NativeRUA-Dataset" target="_blank" rel="noopener">
+            <img src="static/images/logos/hf.svg" alt="" width="17" height="17"> Dataset
+          </a>
+        </div>
+
+        <figure class="teaser-wrap">
+          <a class="zoom-picture" href="static/images/teaser.png" aria-label="Enlarge image: Native-RUA benchmark results, closed-loop runtime, and socket relocation example"><img src="static/images/teaser.png" alt="Native-RUA benchmark results, closed-loop runtime, and socket relocation example" width="2200" height="1052" decoding="async"></a>
+          <figcaption class="figure-caption">
+            When a socket moves mid-task, Native-RUA looks again and updates its target before continuing.
+            Benchmark results and per-call latency are shown alongside the recovery example.
+          </figcaption>
+        </figure>
+      </div>
+    </header>
+
+    <nav class="toc" aria-label="Sections">
+      <div class="toc-inner">
+        <a href="#overview">Overview</a>
+        <a href="#method">Method</a>
+        <a href="#execution">Execution</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#ablations">Ablations</a>
+        <a href="#speed">Inference speed</a>
+        <a href="#real-robot">Robot demos</a>
+        <a href="#models">Models &amp; data</a>
+        <a href="#BibTeX">BibTeX</a>
+      </div>
+    </nav>
+
+    <section class="section section-alt" id="overview">
+      <div class="container">
+        <h2 class="section-title">Abstract</h2>
+        <div class="prose">
+          <p>
+            Generalist robots require both high-level reasoning and precise physical control, yet existing embodied models remain largely specialized.
+            Vision-language-action (VLA) and world-action models (WAMs) excel at short-horizon motor execution, but struggle to compose unseen multi-step tasks or recover from execution failures.
+            As a third paradigm, robot-use agents (RUAs) adapt pretrained vision-language models (VLMs) for closed-loop control, yet current attempts either rely on zero-shot prompting with external modules that preclude data scaling, or emit uncalibrated step-level actions that drift in 3D and exhaust context.
+            We present <strong>Native-RUA</strong>, which applies data-driven post-training to a single VLM to unify spatial perception, online reasoning, and closed-loop control from pure RGB inputs.
+            Native-RUA models manipulation in its native spatiotemporal structure: spatially, it decouples 2D visual localization from calibrated 3D geometry to generate object-relative trajectories; temporally, it bounds variable-duration execution by contact events with state-versioned episodic memory.
+            Through scalable data curation, continual pre-training, supervised fine-tuning (SFT), and iterative reinforcement learning with consolidation SFT, we internalize these capabilities into model weights without external modules or task-specific skills.
+            Comprehensive experiments on RoboDojo, RoboTwin 2.0, LIBERO, and a physical dual-arm robot validate the effectiveness of Native-RUA.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="method">
+      <div class="container">
+        <h2 class="section-title">How Native-RUA controls a robot</h2>
+        <p class="section-sub">
+          A robot needs to know where to move, when to stop, and what to remember. Native-RUA
+          connects all three in a loop that turns camera observations into executable subgoals.
+        </p>
+        <ol class="runtime-loop" aria-label="Closed-loop runtime">
+          <li><strong>Observe</strong><span>RGB views and robot state</span></li>
+          <li><strong>Write Python</strong><span>A VLM programs a 3D subgoal</span></li>
+          <li><strong>Execute</strong><span>Guarded motion and grasp checks</span></li>
+          <li><strong>Feed back</strong><span>New images and a receipt guide the next turn</span></li>
+        </ol>
+
+        <div class="method-grid">
+          <div class="method-row">
+            <div class="method-copy">
+              <h3>Find one 3D target from two RGB views</h3>
+              <p class="method-name">Factorized 3D spatial grounding</p>
+              <p>The VLM points to the same corner in the head and wrist images. Camera calibration turns each pixel into a viewing ray. Triangulation finds the 3D point that best fits both rays.</p>
+              <a class="text-link" href="#ablations" data-tab-open="ab-ground">See the grounding ablation <span aria-hidden="true">&rarr;</span></a>
+            </div>
+            <figure class="method-figure">
+              <a class="zoom-picture" href="static/images/method/grounding.webp" aria-label="Enlarge image: The corresponding red-block corner in head and left-wrist RGB views is linked to two calibrated rays that converge on one 3D anchor."><img src="static/images/method/grounding.webp" alt="The corresponding red-block corner in head and left-wrist RGB views is linked to two calibrated rays that converge on one 3D anchor." width="918" height="567" decoding="async" loading="lazy"></a>
+            </figure>
+          </div>
+          <div class="method-row">
+            <div class="method-copy">
+              <h3>Make the trajectory follow the object</h3>
+              <p class="method-name">Object-relative 3D trajectory modeling</p>
+              <p>Each waypoint is an offset from the measured 3D anchor. When the object shifts, updating the anchor shifts the approach, grasp, and lift together.</p>
+              <a class="text-link" href="#ablations" data-tab-open="ab-traj">See the trajectory ablation <span aria-hidden="true">&rarr;</span></a>
+            </div>
+            <figure class="method-figure">
+              <a class="zoom-picture" href="static/images/method/trajectory.webp" aria-label="Enlarge image: A fixed workspace trajectory still goes to the old cube pose. The object-relative trajectory shifts to match the measured new cube pose."><img src="static/images/method/trajectory.webp" alt="A fixed workspace trajectory still goes to the old cube pose. The object-relative trajectory shifts to match the measured new cube pose." width="918" height="507" decoding="async" loading="lazy"></a>
+            </figure>
+          </div>
+          <div class="method-row">
+            <div class="method-copy">
+              <h3>Give control back when motion is blocked</h3>
+              <p class="method-name">Event-bounded temporal execution</p>
+              <p>One Python cell runs a subgoal. Here, arm contact blocks a carry, so the runtime skips the remaining statements and reports the stop. The next turn asks for a fresh view before moving again.</p>
+              <a class="text-link" href="#ablations" data-tab-open="ab-runtime">See the runtime ablation <span aria-hidden="true">&rarr;</span></a>
+            </div>
+            <figure class="method-figure">
+              <a class="zoom-picture" href="static/images/method/execution.webp" aria-label="Enlarge image: A carry stops when the arms make contact. The runtime skips the remaining Python statements and the next turn requests an updated view."><img src="static/images/method/execution.webp" alt="A carry stops when the arms make contact. The runtime skips the remaining Python statements and the next turn requests an updated view." width="918" height="550" decoding="async" loading="lazy"></a>
+            </figure>
+          </div>
+          <div class="method-row">
+            <div class="method-copy">
+              <h3>Remember stable anchors and refresh moved targets</h3>
+              <p class="method-name">Episodic memory and spatiotemporal coupling</p>
+              <p>The sandbox retains calibrated positions across turns, even when a reference is hidden from view. Observations are tagged with the scene state, so fresh RGB can update an anchor after its object moves.</p>
+              <a class="text-link" href="#ablations" data-tab-open="ab-runtime">See the memory ablation <span aria-hidden="true">&rarr;</span></a>
+            </div>
+            <figure class="method-figure">
+              <a class="zoom-picture" href="static/images/method/memory.webp" aria-label="Enlarge image: Three block-stacking turns show a saved blue-block position, a new estimate after placing red, and reuse of the updated anchor to place cyan."><img src="static/images/method/memory.webp" alt="Three block-stacking turns show a saved blue-block position, a new estimate after placing red, and reuse of the updated anchor to place cyan." width="918" height="538" decoding="async" loading="lazy"></a>
+            </figure>
+          </div>
+        </div>
+
+        <details class="method-details">
+          <summary>Compare robot-control paradigms</summary>
+        <div class="figure-wrap">
+          <a class="zoom-picture" href="static/images/fig_paradigm.png" aria-label="Enlarge image: Paradigm comparison between VLAs/WAMs, Modular Agents, and Native-RUA"><img src="static/images/fig_paradigm.png" alt="Paradigm comparison between VLAs/WAMs, Modular Agents, and Native-RUA" width="2200" height="931" decoding="async" loading="lazy"></a>
+          <p class="figure-caption">
+            <strong>Three paradigms for generalist manipulation.</strong>
+            Action policies emit short action sequences, and modular agents call external perception and skill modules.
+            <strong>Native-RUA</strong> uses one RGB-based VLM to localize targets, plan subgoals, and recover from execution failures.
+          </p>
+        </div>
+        </details>
+        <details class="method-details">
+          <summary>See the full framework and training pipeline</summary>
+        <div class="figure-wrap">
+          <a class="zoom-picture" href="static/images/fig_framework.png" aria-label="Enlarge image: Native-RUA closed-loop runtime and three-stage training pipeline"><img src="static/images/fig_framework.png" alt="Native-RUA closed-loop runtime and three-stage training pipeline" width="2200" height="1285" decoding="async" loading="lazy"></a>
+          <p class="figure-caption">
+            <strong>Three-stage post-training (ViT frozen throughout).</strong>
+            <em>Stage 1 (CPT)</em> pre-trains on cross-benchmark robot code and 127k CoT VQA.
+            <em>Stage 2 (SFT)</em> combines recovery-masked cross-entropy (masking anomalous turns <code>m_k=0</code> while supervising recovery <code>m_{k+1}=1</code>) with a digit-level 1D Wasserstein-1 numerical token loss.
+            <em>Stage 3 (Recursive Improvement)</em> alternates guarded turn-level online GRPO (early-turn exemption, bounded negative advantages, asymmetric clipping, KL/SFT anchoring) with self-generated SFT consolidation.
+          </p>
+        </div>
+        </details>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="execution">
+      <div class="container">
+        <h2 class="section-title">One task, seven closed-loop turns</h2>
+        <p class="section-sub">
+          Follow the recorded RoboDojo <code>stack_bowls</code> episode. On the left are the RGB views
+          and state given to the model. On the right are its reasoning, the Python it ran, and the
+          receipt carried into the next turn.
+        </p>
+
+        <div class="traj-meta-bar">
+          <div class="traj-meta-task">
+            <strong>Task:</strong> &ldquo;Stack the three bowls together.&rdquo; &nbsp;&middot;&nbsp; Dual ARX X5 Arms (RoboDojo)
+          </div>
+          <div class="traj-meta-stats">
+            7 turns &middot; 277 sim steps &middot; score = 1.0 (Success)
+          </div>
+        </div>
+
+        <div class="turn-tabs" data-tab-group="turns" role="tablist" aria-label="Episode turns">
+          <button type="button" class="tab-btn turn-thumb" id="tab-t1" data-tab="t1" role="tab" aria-controls="panel-t1" aria-selected="true">
+            <img src="static/images/traj/t1_head.jpg" alt="" width="640" height="480" loading="lazy">
+            <span class="turn-thumb-meta"><span>Turn 1</span><strong>Inspect</strong></span>
+          </button>
+          <button type="button" class="tab-btn turn-thumb" id="tab-t2" data-tab="t2" role="tab" aria-controls="panel-t2" aria-selected="false" tabindex="-1">
+            <img src="static/images/traj/t2_head_grid.jpg" alt="" width="640" height="480" loading="lazy">
+            <span class="turn-thumb-meta"><span>Turn 2</span><strong>Zoom base</strong></span>
+          </button>
+          <button type="button" class="tab-btn turn-thumb" id="tab-t3" data-tab="t3" role="tab" aria-controls="panel-t3" aria-selected="false" tabindex="-1">
+            <img src="static/images/traj/t3_crop_center.jpg" alt="" width="640" height="480" loading="lazy">
+            <span class="turn-thumb-meta"><span>Turn 3</span><strong>Center base</strong></span>
+          </button>
+          <button type="button" class="tab-btn turn-thumb" id="tab-t4" data-tab="t4" role="tab" aria-controls="panel-t4" aria-selected="false" tabindex="-1">
+            <img src="static/images/traj/t4_head_grid_recentered.jpg" alt="" width="640" height="480" loading="lazy">
+            <span class="turn-thumb-meta"><span>Turn 4</span><strong>Zoom left</strong></span>
+          </button>
+          <button type="button" class="tab-btn turn-thumb" id="tab-t5" data-tab="t5" role="tab" aria-controls="panel-t5" aria-selected="false" tabindex="-1">
+            <img src="static/images/traj/t5_crop_left.jpg" alt="" width="640" height="480" loading="lazy">
+            <span class="turn-thumb-meta"><span>Turn 5</span><strong>Stack left</strong></span>
+          </button>
+          <button type="button" class="tab-btn turn-thumb" id="tab-t6" data-tab="t6" role="tab" aria-controls="panel-t6" aria-selected="false" tabindex="-1">
+            <img src="static/images/traj/t6_head_grid_two_stacked.jpg" alt="" width="640" height="480" loading="lazy">
+            <span class="turn-thumb-meta"><span>Turn 6</span><strong>Zoom right</strong></span>
+          </button>
+          <button type="button" class="tab-btn turn-thumb" id="tab-t7" data-tab="t7" role="tab" aria-controls="panel-t7" aria-selected="false" tabindex="-1">
+            <img src="static/images/traj/t7_crop_right.jpg" alt="" width="640" height="480" loading="lazy">
+            <span class="turn-thumb-meta"><span>Turn 7</span><strong>Stack right</strong></span>
+          </button>
+        </div>
+
+        <div class="traj-nav">
+          <button type="button" class="traj-nav-btn" data-tab-prev="turns" disabled>&larr; Previous</button>
+          <span class="turn-status" data-tab-status="turns" role="status">Turn 1 of 7</span>
+          <button type="button" class="traj-nav-btn" data-tab-next="turns">Next &rarr;</button>
+        </div>
+
+        <!-- TURN 1 -->
+        <div class="turn-panel" data-panel-group="turns" data-panel="t1" id="panel-t1" role="tabpanel" aria-labelledby="tab-t1">
+          <div class="traj-grid">
+            <div class="traj-pane">
+              <div class="traj-pane-head">
+                <h3>Input to Turn 1</h3>
+                <span class="traj-pane-tag">step 1 &middot; 3 RGB views</span>
+              </div>
+              <div class="traj-pane-body">
+                <figure class="traj-img-box">
+                  <a class="zoom-picture" href="static/images/traj/t1_head.jpg" aria-label="Enlarge image: Turn 1 initial head camera view showing three bowls on the table"><img src="static/images/traj/t1_head.jpg" alt="Turn 1 initial head camera view showing three bowls on the table" width="640" height="480" decoding="async" loading="lazy"></a>
+                  <figcaption class="traj-img-cap">Picture 1: head (native 640&times;480)</figcaption>
+                </figure>
+                <div class="traj-img-subgrid">
+                  <figure class="traj-img-box">
+                    <a class="zoom-picture" href="static/images/traj/t1_left_wrist.jpg" aria-label="Enlarge image: Turn 1 initial left wrist camera view"><img src="static/images/traj/t1_left_wrist.jpg" alt="Turn 1 initial left wrist camera view" width="640" height="480" decoding="async" loading="lazy"></a>
+                    <figcaption class="traj-img-cap">Picture 2: left_wrist</figcaption>
+                  </figure>
+                  <figure class="traj-img-box">
+                    <a class="zoom-picture" href="static/images/traj/t1_right_wrist.jpg" aria-label="Enlarge image: Turn 1 initial right wrist camera view"><img src="static/images/traj/t1_right_wrist.jpg" alt="Turn 1 initial right wrist camera view" width="640" height="480" decoding="async" loading="lazy"></a>
+                    <figcaption class="traj-img-cap">Picture 3: right_wrist</figcaption>
+                  </figure>
+                </div>
+                <div class="traj-input-box"><span class="traj-input-label">Initial Task Card &amp; Proprioception (Fed into Turn 1)</span>Instruction: 'Stack the three bowls together.'
+Detail: Nest all bowls into one complete, upright, stable stack.
+step 1 (home):
+  left:  (-0.300, -0.207, 0.922), gripper 1.00
+  right: ( 0.300, -0.207, 0.922), gripper 1.00</div>
+              </div>
+            </div>
+
+            <div class="traj-pane">
+              <div class="traj-pane-head">
+                <h3>Output of Turn 1</h3>
+                <span class="traj-pane-tag">turn 1/7 &middot; inspect</span>
+              </div>
+              <div class="cot-banner">
+                <h4 class="cot-tag">Model reasoning</h4>
+                I first capture a gridded head view to inspect the scene layout, identify the target objects and destinations, and locate rough pixel regions before zooming in or moving.
+              </div>
+              <h4 class="code-label">Python cell</h4>
+<pre class="code-block" tabindex="0" aria-label="Python cell"><code><span class="rob">robot</span>.look(<span class="s">"head"</span>, grid=<span class="k">True</span>)</code></pre>
+              <div class="receipt-bar">
+                <span class="receipt-tag">Returned by Turn 1 &rarr; Fed into Turn 2</span>
+                Attached <code>head (grid)</code> (640&times;480px) &middot; step 1 &rarr; 1
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TURN 2 -->
+        <div class="turn-panel" data-panel-group="turns" data-panel="t2" id="panel-t2" role="tabpanel" aria-labelledby="tab-t2" hidden>
+          <div class="traj-grid">
+            <div class="traj-pane">
+              <div class="traj-pane-head">
+                <h3>Input to Turn 2</h3>
+                <span class="traj-pane-tag">step 1 &middot; full head grid</span>
+              </div>
+              <div class="traj-pane-body">
+                <figure class="traj-img-box">
+                  <a class="zoom-picture" href="static/images/traj/t2_head_grid.jpg" aria-label="Enlarge image: Turn 2 gridded head camera view with 80px pixel coordinates"><img src="static/images/traj/t2_head_grid.jpg" alt="Turn 2 gridded head camera view with 80px pixel coordinates" width="640" height="480" decoding="async" loading="lazy"></a>
+                  <figcaption class="traj-img-cap">Picture 4: head (grid, 640&times;480px, 80px grid lines)</figcaption>
+                </figure>
+                <div class="traj-input-box"><span class="traj-input-label">Returned by Turn 1 &rarr; Fed into Turn 2</span>[picture attached: head (grid)]
+head: 640x480px | cam_at=(0.0, -0.41, 1.308)
+step 1:
+  left:  (-0.300, -0.207, 0.921) open 1.00 (home)
+  right: ( 0.300, -0.207, 0.921) open 1.00 (home)</div>
+              </div>
+            </div>
+
+            <div class="traj-pane">
+              <div class="traj-pane-head">
+                <h3>Output of Turn 2</h3>
+                <span class="traj-pane-tag">turn 2/7 &middot; coarse-to-fine zoom</span>
+              </div>
+              <div class="cot-banner">
+                <h4 class="cot-tag">Model reasoning</h4>
+                From the full head grid, the off-center middle bowl lies roughly around <code>u&asymp;240, v&asymp;260</code>. Before grasping or positioning, I zoom into <code>crop=(132, 216, 292, 336)</code> so the 20px full-image grid gives an unambiguous read of the exact grasp pixel and alignment.
+              </div>
+              <h4 class="code-label">Python cell</h4>
+<pre class="code-block" tabindex="0" aria-label="Python cell"><code><span class="rob">robot</span>.look(<span class="s">"head"</span>, crop=(<span class="n">132</span>, <span class="n">216</span>, <span class="n">292</span>, <span class="n">336</span>), grid=<span class="k">True</span>)</code></pre>
+              <div class="receipt-bar">
+                <span class="receipt-tag">Returned by Turn 2 &rarr; Fed into Turn 3</span>
+                Attached <code>head (grid, crop)</code> &times;4.0 on <code>[132..292]&times;[216..336]</code> &middot; step 1 &rarr; 1
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TURN 3 -->
+        <div class="turn-panel" data-panel-group="turns" data-panel="t3" id="panel-t3" role="tabpanel" aria-labelledby="tab-t3" hidden>
+          <div class="traj-grid">
+            <div class="traj-pane">
+              <div class="traj-pane-head">
+                <h3>Input to Turn 3</h3>
+                <span class="traj-pane-tag">step 1 &middot; 4&times; zoomed crop</span>
+              </div>
+              <div class="traj-pane-body">
+                <figure class="traj-img-box">
+                  <a class="zoom-picture" href="static/images/traj/t3_crop_center.jpg" aria-label="Enlarge image: Turn 3 zoomed 4x crop of the off-center base bowl with 20px full-image grid"><img src="static/images/traj/t3_crop_center.jpg" alt="Turn 3 zoomed 4x crop of the off-center base bowl with 20px full-image grid" width="640" height="480" decoding="async" loading="lazy"></a>
+                  <figcaption class="traj-img-cap">Picture 5: head &times;4.0 crop [132..292]&times;[216..336] (20px grid)</figcaption>
+                </figure>
+                <div class="traj-input-box"><span class="traj-input-label">Returned by Turn 2 &rarr; Fed into Turn 3</span>[picture attached: head (grid, crop)]
+crop on full 640x480px (labels = full-image (u, v) coords)
+step 1:
+  left:  (-0.300, -0.207, 0.921) open 1.00 (home)
+  right: ( 0.300, -0.207, 0.921) open 1.00 (home)</div>
+              </div>
+            </div>
+
+            <div class="traj-pane">
+              <div class="traj-pane-head">
+                <h3>Output of Turn 3</h3>
+                <span class="traj-pane-tag">turn 3/7 &middot; re-center base bowl</span>
+              </div>
+              <div class="cot-banner">
+                <h4 class="cot-tag">Model reasoning</h4>
+                From the zoomed head crop <code>[132..292]&times;[216..336]</code>, the center bowl sits at <code>(233, 258)</code> (7px left of <code>u=240</code>, 2px above <code>v=260</code>), offset from the shared workspace center. To ensure both arms have ample reach and clearance when nesting the left and right bowls, I use the left arm to grasp the front rim (<code>pitch=90, yaw=90</code>), verify <code>HOLD=</code>, move it neatly to the central stacking spot <code>(0.0, -0.18)</code>, return home, and re-observe.
+              </div>
+              <h4 class="code-label">Python cell</h4>
+<pre class="code-block" tabindex="0" aria-label="Python cell"><code>c = <span class="rob">robot</span>.to_world(<span class="s">"head"</span>, (<span class="n">233</span>, <span class="n">258</span>), z=<span class="n">0.803</span>).xyz
+cx, cy, rad = <span class="fn">float</span>(c[<span class="n">0</span>]), <span class="fn">float</span>(c[<span class="n">1</span>]), <span class="n">0.078</span>
+dst_x, dst_y = <span class="n">0.0</span>, -<span class="n">0.18</span>
+
+<span class="rob">robot</span>.goto(<span class="s">"left"</span>, [cx, cy - rad, <span class="n">0.89</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, grip=<span class="s">"open"</span>, path=<span class="s">"auto"</span>)
+<span class="rob">robot</span>.goto(<span class="s">"left"</span>, [cx, cy - rad, <span class="n">0.795</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, path=<span class="s">"line"</span>, contact=<span class="k">True</span>)
+g = <span class="rob">robot</span>.close(<span class="s">"left"</span>)
+<span class="fn">print</span>(<span class="s">"HOLD="</span>, g.holding)
+<span class="k">if</span> g.holding:
+    <span class="rob">robot</span>.goto(<span class="s">"left"</span>, [cx, cy - rad, <span class="n">0.885</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, path=<span class="s">"line"</span>, gentle=<span class="k">True</span>)
+    <span class="rob">robot</span>.goto(<span class="s">"left"</span>, [dst_x, dst_y - rad, <span class="n">0.885</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, path=<span class="s">"auto"</span>, gentle=<span class="k">True</span>)
+    <span class="rob">robot</span>.goto(<span class="s">"left"</span>, [dst_x, dst_y - rad, <span class="n">0.805</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, path=<span class="s">"line"</span>, contact=<span class="k">True</span>, gentle=<span class="k">True</span>)
+    <span class="rob">robot</span>.open(<span class="s">"left"</span>)
+    <span class="rob">robot</span>.goto(<span class="s">"left"</span>, [dst_x, dst_y - rad, <span class="n">0.93</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, path=<span class="s">"line"</span>)
+<span class="rob">robot</span>.home(<span class="s">"left"</span>)
+<span class="rob">robot</span>.look(<span class="s">"head"</span>, grid=<span class="k">True</span>)</code></pre>
+              <div class="receipt-bar">
+                <span class="receipt-tag">Returned by Turn 3 &rarr; Fed into Turn 4</span>
+                <code>HOLD= True</code> &middot; step 1 &rarr; 95 &middot; Base bowl moved to workspace center &middot; attached updated <code>head (grid)</code>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TURN 4 -->
+        <div class="turn-panel" data-panel-group="turns" data-panel="t4" id="panel-t4" role="tabpanel" aria-labelledby="tab-t4" hidden>
+          <div class="traj-grid">
+            <div class="traj-pane">
+              <div class="traj-pane-head">
+                <h3>Input to Turn 4</h3>
+                <span class="traj-pane-tag">step 95 &middot; base re-centered</span>
+              </div>
+              <div class="traj-pane-body">
+                <figure class="traj-img-box">
+                  <a class="zoom-picture" href="static/images/traj/t4_head_grid_recentered.jpg" aria-label="Enlarge image: Turn 4 updated gridded head view showing the base bowl centered in the shared workspace"><img src="static/images/traj/t4_head_grid_recentered.jpg" alt="Turn 4 updated gridded head view showing the base bowl centered in the shared workspace" width="640" height="480" decoding="async" loading="lazy"></a>
+                  <figcaption class="traj-img-cap">Picture 6: updated head (grid) after re-centering base bowl</figcaption>
+                </figure>
+                <div class="traj-input-box"><span class="traj-input-label">Returned by Turn 3 &rarr; Fed into Turn 4</span>HOLD= True
+[picture attached: head (grid)]
+step 95:
+  left:  (-0.299, -0.207, 0.922) open 1.00 (home)
+  right: ( 0.300, -0.207, 0.921) open 1.00 (home)</div>
+              </div>
+            </div>
+
+            <div class="traj-pane">
+              <div class="traj-pane-head">
+                <h3>Output of Turn 4</h3>
+                <span class="traj-pane-tag">turn 4/7 &middot; zoom left bowl</span>
+              </div>
+              <div class="cot-banner">
+                <h4 class="cot-tag">Model reasoning</h4>
+                The base bowl is now centered around <code>u&asymp;320, v&asymp;280</code>. From the updated full head grid, the left bowl lies roughly around <code>u&asymp;140, v&asymp;240</code>. Before grasping, I zoom into <code>crop=(68, 176, 228, 296)</code> so the 20px full-image grid gives an unambiguous read of the exact grasp pixel.
+              </div>
+              <h4 class="code-label">Python cell</h4>
+<pre class="code-block" tabindex="0" aria-label="Python cell"><code><span class="rob">robot</span>.look(<span class="s">"head"</span>, crop=(<span class="n">68</span>, <span class="n">176</span>, <span class="n">228</span>, <span class="n">296</span>), grid=<span class="k">True</span>)</code></pre>
+              <div class="receipt-bar">
+                <span class="receipt-tag">Returned by Turn 4 &rarr; Fed into Turn 5</span>
+                Attached <code>head (grid, crop)</code> &times;4.0 on <code>[68..228]&times;[176..296]</code> &middot; step 95 &rarr; 95
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TURN 5 -->
+        <div class="turn-panel" data-panel-group="turns" data-panel="t5" id="panel-t5" role="tabpanel" aria-labelledby="tab-t5" hidden>
+          <div class="traj-grid">
+            <div class="traj-pane">
+              <div class="traj-pane-head">
+                <h3>Input to Turn 5</h3>
+                <span class="traj-pane-tag">step 95 &middot; 4&times; zoomed crop</span>
+              </div>
+              <div class="traj-pane-body">
+                <figure class="traj-img-box">
+                  <a class="zoom-picture" href="static/images/traj/t5_crop_left.jpg" aria-label="Enlarge image: Turn 5 zoomed 4x crop of the left bowl with 20px full-image grid"><img src="static/images/traj/t5_crop_left.jpg" alt="Turn 5 zoomed 4x crop of the left bowl with 20px full-image grid" width="640" height="480" decoding="async" loading="lazy"></a>
+                  <figcaption class="traj-img-cap">Picture 7: head &times;4.0 crop [68..228]&times;[176..296] (20px grid)</figcaption>
+                </figure>
+                <div class="traj-input-box"><span class="traj-input-label">Returned by Turn 4 &rarr; Fed into Turn 5</span>[picture attached: head (grid, crop)]
+crop on full 640x480px (labels = full-image (u, v) coords)
+step 95:
+  left:  (-0.299, -0.207, 0.922) open 1.00 (home)
+  right: ( 0.300, -0.207, 0.921) open 1.00 (home)</div>
+              </div>
+            </div>
+
+            <div class="traj-pane">
+              <div class="traj-pane-head">
+                <h3>Output of Turn 5</h3>
+                <span class="traj-pane-tag">turn 5/7 &middot; left arm stack #1</span>
+              </div>
+              <div class="cot-banner">
+                <h4 class="cot-tag">Model reasoning</h4>
+                From the zoomed head crop <code>[68..228]&times;[176..296]</code>, the left bowl aligns at <code>(137, 247)</code> (3px left of <code>u=140</code>, 7px below <code>v=240</code>) and the centered base bowl sits at <code>(324, 280)</code>. Using a top-down front-rim grasp (<code>pitch=90, yaw=90</code>), I pick the left bowl, verify <code>HOLD=</code>, lift to <code>z=0.95 m</code>, align over the center bowl, lower gently to <code>z=0.858 m</code> to nest it, home the left arm, and re-observe.
+              </div>
+              <h4 class="code-label">Python cell</h4>
+<pre class="code-block" tabindex="0" aria-label="Python cell"><code>l = <span class="rob">robot</span>.to_world(<span class="s">"head"</span>, (<span class="n">137</span>, <span class="n">247</span>), z=<span class="n">0.803</span>).xyz
+c = <span class="rob">robot</span>.to_world(<span class="s">"head"</span>, (<span class="n">324</span>, <span class="n">280</span>), z=<span class="n">0.803</span>).xyz
+lx, ly, rad = <span class="fn">float</span>(l[<span class="n">0</span>]), <span class="fn">float</span>(l[<span class="n">1</span>]), <span class="n">0.078</span>
+bx, by = <span class="fn">float</span>(c[<span class="n">0</span>]), <span class="fn">float</span>(c[<span class="n">1</span>])
+
+<span class="rob">robot</span>.goto(<span class="s">"left"</span>, [lx, ly - rad, <span class="n">0.91</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, grip=<span class="s">"open"</span>, path=<span class="s">"auto"</span>)
+<span class="rob">robot</span>.goto(<span class="s">"left"</span>, [lx, ly - rad, <span class="n">0.795</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, path=<span class="s">"line"</span>, contact=<span class="k">True</span>)
+g = <span class="rob">robot</span>.close(<span class="s">"left"</span>)
+<span class="fn">print</span>(<span class="s">"HOLD="</span>, g.holding)
+<span class="k">if</span> g.holding:
+    <span class="rob">robot</span>.goto(<span class="s">"left"</span>, [lx, ly - rad, <span class="n">0.95</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, path=<span class="s">"line"</span>, gentle=<span class="k">True</span>)
+    <span class="rob">robot</span>.goto(<span class="s">"left"</span>, [bx, by - rad, <span class="n">0.95</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, path=<span class="s">"auto"</span>, gentle=<span class="k">True</span>)
+    <span class="rob">robot</span>.goto(<span class="s">"left"</span>, [bx, by - rad, <span class="n">0.858</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, path=<span class="s">"line"</span>, contact=<span class="k">True</span>, gentle=<span class="k">True</span>)
+    <span class="rob">robot</span>.open(<span class="s">"left"</span>)
+    <span class="rob">robot</span>.goto(<span class="s">"left"</span>, [bx, by - rad, <span class="n">0.96</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, path=<span class="s">"line"</span>)
+<span class="rob">robot</span>.home(<span class="s">"left"</span>)
+<span class="rob">robot</span>.look(<span class="s">"head"</span>, grid=<span class="k">True</span>)</code></pre>
+              <div class="receipt-bar">
+                <span class="receipt-tag">Returned by Turn 5 &rarr; Fed into Turn 6</span>
+                <code>HOLD= True</code> &middot; step 95 &rarr; 197 &middot; Left bowl nested into center bowl &middot; attached updated <code>head (grid)</code>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TURN 6 -->
+        <div class="turn-panel" data-panel-group="turns" data-panel="t6" id="panel-t6" role="tabpanel" aria-labelledby="tab-t6" hidden>
+          <div class="traj-grid">
+            <div class="traj-pane">
+              <div class="traj-pane-head">
+                <h3>Input to Turn 6</h3>
+                <span class="traj-pane-tag">step 197 &middot; 2 bowls stacked</span>
+              </div>
+              <div class="traj-pane-body">
+                <figure class="traj-img-box">
+                  <a class="zoom-picture" href="static/images/traj/t6_head_grid_two_stacked.jpg" aria-label="Enlarge image: Turn 6 updated gridded head view showing two bowls stacked in center and one right bowl remaining"><img src="static/images/traj/t6_head_grid_two_stacked.jpg" alt="Turn 6 updated gridded head view showing two bowls stacked in center and one right bowl remaining" width="640" height="480" decoding="async" loading="lazy"></a>
+                  <figcaption class="traj-img-cap">Picture 8: updated head (grid) with 2 bowls stacked in center</figcaption>
+                </figure>
+                <div class="traj-input-box"><span class="traj-input-label">Returned by Turn 5 &rarr; Fed into Turn 6</span>HOLD= True
+[picture attached: head (grid)]
+step 197:
+  left:  (-0.299, -0.207, 0.922) open 1.00 (home)
+  right: ( 0.300, -0.207, 0.921) open 1.00 (home)</div>
+              </div>
+            </div>
+
+            <div class="traj-pane">
+              <div class="traj-pane-head">
+                <h3>Output of Turn 6</h3>
+                <span class="traj-pane-tag">turn 6/7 &middot; zoom right bowl &amp; stack</span>
+              </div>
+              <div class="cot-banner">
+                <h4 class="cot-tag">Model reasoning</h4>
+                From the updated full head grid, the remaining right bowl and the two-bowl stack lie roughly around <code>u&asymp;380, v&asymp;240</code> and <code>u&asymp;320, v&asymp;280</code>. Before moving, I zoom into <code>crop=(272, 172, 472, 322)</code> so the 20px full-image grid makes both contact centers clear.
+              </div>
+              <h4 class="code-label">Python cell</h4>
+<pre class="code-block" tabindex="0" aria-label="Python cell"><code><span class="rob">robot</span>.look(<span class="s">"head"</span>, crop=(<span class="n">272</span>, <span class="n">172</span>, <span class="n">472</span>, <span class="n">322</span>), grid=<span class="k">True</span>)</code></pre>
+              <div class="receipt-bar">
+                <span class="receipt-tag">Returned by Turn 6 &rarr; Fed into Turn 7</span>
+                Attached <code>head (grid, crop)</code> &times;3.2 on <code>[272..472]&times;[172..322]</code> &middot; step 197 &rarr; 197
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TURN 7 -->
+        <div class="turn-panel" data-panel-group="turns" data-panel="t7" id="panel-t7" role="tabpanel" aria-labelledby="tab-t7" hidden>
+          <div class="traj-grid">
+            <div class="traj-pane">
+              <div class="traj-pane-head">
+                <h3>Input to Turn 7</h3>
+                <span class="traj-pane-tag">step 197 &rarr; 277</span>
+              </div>
+              <div class="traj-pane-body">
+                <figure class="traj-img-box">
+                  <a class="zoom-picture" href="static/images/traj/t7_crop_right.jpg" aria-label="Enlarge image: Turn 7 zoomed crop showing right bowl and two-bowl stack with 20px grid"><img src="static/images/traj/t7_crop_right.jpg" alt="Turn 7 zoomed crop showing right bowl and two-bowl stack with 20px grid" width="640" height="480" decoding="async" loading="lazy"></a>
+                  <figcaption class="traj-img-cap">Picture 9 (Input): head crop [272..472]&times;[172..322] (20px grid)</figcaption>
+                </figure>
+                <div class="traj-input-box"><span class="traj-input-label">Returned by Turn 6 &rarr; Fed into Turn 7</span>[picture attached: head (grid, crop)]
+crop on full 640x480px (labels = full-image (u, v) coords)
+step 197:
+  left:  (-0.299, -0.207, 0.922) open 1.00 (home)
+  right: ( 0.300, -0.207, 0.921) open 1.00 (home)</div>
+
+              </div>
+            </div>
+
+            <div class="traj-pane">
+              <div class="traj-pane-head">
+                <h3>Output of Turn 7</h3>
+                <span class="traj-pane-tag">turn 7/7 &middot; right arm stack #2 &amp; home</span>
+              </div>
+              <div class="cot-banner">
+                <h4 class="cot-tag">Model reasoning</h4>
+                From the zoomed head crop <code>[272..472]&times;[172..322]</code>, the right bowl aligns at <code>(382, 234)</code> (2px right of <code>u=380</code>, 6px above <code>v=240</code>) and the two-bowl stack sits at <code>(321, 281)</code>. I use the right arm to grasp the right bowl front rim with <code>pitch=90, yaw=90</code>, verify <code>HOLD=</code>, lift to high clearance <code>z=0.97 m</code>, lower gently onto the stack at <code>z=0.885 m</code>, open, and home.
+              </div>
+              <h4 class="code-label">Python cell</h4>
+<pre class="code-block" tabindex="0" aria-label="Python cell"><code>r = <span class="rob">robot</span>.to_world(<span class="s">'head'</span>, (<span class="n">382</span>, <span class="n">234</span>), z=<span class="n">0.803</span>).xyz
+c = <span class="rob">robot</span>.to_world(<span class="s">'head'</span>, (<span class="n">321</span>, <span class="n">281</span>), z=<span class="n">0.803</span>).xyz
+rx, ry, rad = (<span class="fn">float</span>(r[<span class="n">0</span>]), <span class="fn">float</span>(r[<span class="n">1</span>]), <span class="n">0.078</span>)
+bx, by = (<span class="fn">float</span>(c[<span class="n">0</span>]), <span class="fn">float</span>(c[<span class="n">1</span>]))
+
+<span class="rob">robot</span>.goto(<span class="s">'right'</span>, [rx, ry - rad, <span class="n">0.91</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, grip=<span class="s">'open'</span>, path=<span class="s">'auto'</span>)
+<span class="rob">robot</span>.goto(<span class="s">'right'</span>, [rx, ry - rad, <span class="n">0.795</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, path=<span class="s">'line'</span>, contact=<span class="k">True</span>)
+g = <span class="rob">robot</span>.close(<span class="s">'right'</span>)
+<span class="fn">print</span>(<span class="s">'HOLD='</span>, g.holding)
+<span class="k">if</span> g.holding:
+    <span class="rob">robot</span>.goto(<span class="s">'right'</span>, [rx, ry - rad, <span class="n">0.97</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, path=<span class="s">'line'</span>, gentle=<span class="k">True</span>)
+    <span class="rob">robot</span>.goto(<span class="s">'right'</span>, [bx, by - rad, <span class="n">0.97</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, path=<span class="s">'auto'</span>, gentle=<span class="k">True</span>)
+    <span class="rob">robot</span>.goto(<span class="s">'right'</span>, [bx, by - rad, <span class="n">0.885</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, path=<span class="s">'line'</span>, contact=<span class="k">True</span>, gentle=<span class="k">True</span>)
+    <span class="rob">robot</span>.open(<span class="s">'right'</span>)
+    <span class="rob">robot</span>.goto(<span class="s">'right'</span>, [bx, by - rad, <span class="n">0.98</span>], pitch=<span class="n">90</span>, yaw=<span class="n">90</span>, roll=<span class="n">0</span>, path=<span class="s">'line'</span>)
+<span class="rob">robot</span>.home()
+<span class="rob">robot</span>.wait(<span class="n">4</span>)
+<span class="rob">robot</span>.look(<span class="s">'head'</span>, grid=<span class="k">True</span>)</code></pre>
+              <div class="receipt-bar">
+                <span class="receipt-tag">Returned by Turn 7 &rarr; Episode complete</span>
+                <code>HOLD= True</code> &middot; step 197 &rarr; 277 &middot; <code>EpisodeOver: score=1.0, success=True</code>
+              </div>
+                <div class="traj-outcome">
+                  <p class="traj-outcome-label">After Turn 7 Execution &mdash; Episode Complete (Success = 1.0, Step 277)</p>
+                  <figure class="traj-img-box">
+                    <a class="zoom-picture" href="static/images/traj/t7_final_head.jpg" aria-label="Enlarge image: Final head camera view showing all three bowls cleanly stacked together"><img src="static/images/traj/t7_final_head.jpg" alt="Final head camera view showing all three bowls cleanly stacked together" width="640" height="480" decoding="async" loading="lazy"></a>
+                    <figcaption class="traj-img-cap">Final head view: all three bowls nested in one upright stack</figcaption>
+                  </figure>
+                </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="traj-nav traj-nav-end" data-tab-return>
+          <button type="button" class="traj-nav-btn" data-tab-prev="turns" disabled>&larr; Previous</button>
+          <span class="turn-status" data-tab-status="turns">Turn 1 of 7</span>
+          <button type="button" class="traj-nav-btn" data-tab-next="turns">Next &rarr;</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="benchmarks">
+      <div class="container">
+        <h2 class="section-title">Benchmark Results</h2>
+        <p class="section-sub">
+          All Native-RUA checkpoints use the same <code>Qwen3.5-9B</code> backbone with RGB inputs and calibrated robot primitives. Select or focus a row in the charts for detailed results.
+        </p>
+
+        <div class="glance-grid">
+          <a class="glance-card" href="#bench-robodojo">
+            <div class="glance-kicker">RoboDojo (42 Tasks)</div>
+            <div class="glance-value">52.9% <small>w/o Open</small></div>
+            <div class="glance-text">
+              61.7 Score (51.3% SR / 59.8 Score All 5-Dim) over 6,300 official episodes — +9.5 pp above Era0 (top VLA) and +5.7 pp above Logic-S0.5 (top WAM).
+            </div>
+            <span class="glance-more">Leaderboard &rarr;</span>
+          </a>
+
+          <a class="glance-card" href="#bench-robotwin">
+            <div class="glance-kicker">RoboTwin 2.0 (50 Tasks)</div>
+            <div class="glance-value">63.2% <small>Avg.</small></div>
+            <div class="glance-text">
+              70.8% Clean and 55.6% Zero-Shot Randomized across 10,000 official episodes (100 seeds), trained exclusively on clean tabletop scenes.
+            </div>
+            <span class="glance-more">Comparison &rarr;</span>
+          </a>
+
+          <a class="glance-card" href="#bench-libero">
+            <div class="glance-kicker">LIBERO Series (19,930 Eps)</div>
+            <div class="glance-value">84.4% <small>3-Bench</small></div>
+            <div class="glance-text">
+              95.8% LIBERO-2k, 74.2% zero-shot LIBERO-PRO (7.9k), and 83.3% zero-shot LIBERO-Plus (10k) — +18.2 pp over PEAR-27B.
+            </div>
+            <span class="glance-more">Breakdown &rarr;</span>
+          </a>
+
+          <a class="glance-card" href="#speed">
+            <div class="glance-kicker">Single RTX 5090 Speed</div>
+            <div class="glance-value">1,009.7 <small>tok/s</small></div>
+            <div class="glance-text">
+              0.75 s/call (FP4/FP8, 8.3 GB VRAM) and 341.4 tok/s lossless speculative decoding, reducing VLM share from 67% to 24% of episode duration.
+            </div>
+            <span class="glance-more">Latency analysis &rarr;</span>
+          </a>
+        </div>
+
+        <!-- 1. RoboDojo -->
+        <div class="benchmark-block" id="bench-robodojo">
+          <div class="chart-card">
+            <div class="chart-card-head">
+              <h3>RoboDojo</h3>
+              <span class="chart-hint">42 bimanual tasks &middot; 6,300 official episodes &middot; 3 seeds</span>
+            </div>
+            <div id="chart-robodojo"></div>
+          </div>
+
+          <div class="table-wrap" tabindex="0" role="region" aria-label="RoboDojo results table">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Method</th>
+                  <th>Gen.</th>
+                  <th>Prec.</th>
+                  <th>Long</th>
+                  <th>Mem.</th>
+                  <th>Open</th>
+                  <th>w/o Open (SR / Score)</th>
+                  <th>All 5-Dim (SR / Score)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>&pi;<sub>0.5</sub> (VLA)</td>
+                  <td>8.2</td><td>5.5</td><td>14.7</td><td>4.6</td><td>1.7</td>
+                  <td>8.2 / 13.8</td><td>6.9 / 11.4</td>
+                </tr>
+                <tr>
+                  <td>Era0 (Top VLA)</td>
+                  <td class="best">41.7</td><td>36.1</td><td>39.7</td><td>56.3</td><td>19.2</td>
+                  <td>43.4 / 49.8</td><td>38.6 / 43.8</td>
+                </tr>
+                <tr>
+                  <td>WorldScape Policy 2.5 (WAM)</td>
+                  <td>36.4</td><td>36.0</td><td>27.8</td><td>62.2</td><td>17.8</td>
+                  <td>40.6 / 48.6</td><td>36.1 / 42.5</td>
+                </tr>
+                <tr>
+                  <td>Logic-S0.5 (Top WAM)</td>
+                  <td>39.3</td><td>37.3</td><td>44.9</td><td>67.0</td><td>23.2</td>
+                  <td>47.2 / 54.5</td><td>42.4 / 48.4</td>
+                </tr>
+                <tr>
+                  <td>GPT-6 Astra (uni-robot-agent, 252 eps)</td>
+                  <td>31.9</td><td>20.8</td><td>39.6</td><td class="best">80.6</td><td class="best">60.4</td>
+                  <td>43.2 / 49.2</td><td>46.7 / 51.9</td>
+                </tr>
+                <tr>
+                  <td>DeepSeek-V4.1-Flash (552B, Zero-Shot, Same Interface)</td>
+                  <td>16.3</td><td>6.7</td><td>12.6</td><td>50.0</td><td>39.6</td>
+                  <td>21.4 / 28.6</td><td>25.0 / 31.3</td>
+                </tr>
+                <tr>
+                  <td>PEAR (27B, 256k, 540 eps)</td>
+                  <td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td>
+                  <td>&mdash;</td><td>5.5 / &mdash;</td>
+                </tr>
+                <tr class="ours-row">
+                  <td><a href="https://huggingface.co/Good-Fellow/NativeRUA-9B-RoboDojo" target="_blank" rel="noopener">NativeRUA-9B-RoboDojo (Ours, 32k)</a></td>
+                  <td>41.6</td><td class="best">66.5</td><td class="best">46.8</td><td>56.6</td><td>44.8</td>
+                  <td class="best">52.9 / 61.7</td><td class="best">51.3 / 59.8</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 2. RoboTwin 2.0 -->
+        <div class="benchmark-block" id="bench-robotwin">
+          <div class="chart-card">
+            <div class="chart-card-head">
+              <h3>RoboTwin 2.0</h3>
+              <span class="chart-hint">50 tasks &middot; Clean-only training &middot; Macro success rate (%)</span>
+            </div>
+            <div id="chart-robotwin"></div>
+          </div>
+
+          <div class="table-wrap" tabindex="0" role="region" aria-label="RoboTwin 2.0 results table">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Method</th>
+                  <th>Modality</th>
+                  <th>External Modules</th>
+                  <th>Clean (%)</th>
+                  <th>Zero-Shot Rand. (%)</th>
+                  <th>Average (%)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>&pi;<sub>0.5</sub> (VLA, Clean-Only)</td>
+                  <td>RGB</td><td>None</td><td>70.7</td><td>46.0</td><td>58.3</td>
+                </tr>
+                <tr>
+                  <td>OLA-Geo (WAM, Clean-Only)</td>
+                  <td>RGB</td><td>None</td><td class="best">83.0</td><td>33.6</td><td>58.3</td>
+                </tr>
+                <tr>
+                  <td>RoboHarness-RL (9B, Clean-Only)</td>
+                  <td>RGB-D</td><td>SAM 3, GraspNet</td><td>44.0</td><td>38.0</td><td>41.0</td>
+                </tr>
+                <tr>
+                  <td>Qwen3.5-27B (LiteHarness, Zero-Shot)</td>
+                  <td>RGB-D</td><td>SAM 3, GraspNet</td><td>33.2</td><td>29.6</td><td>31.4</td>
+                </tr>
+                <tr>
+                  <td>nanoAstra-9B (Direct Primitives)</td>
+                  <td>RGB</td><td>None</td><td>&mdash;</td><td>17.8</td><td>&mdash;</td>
+                </tr>
+                <tr class="ours-row">
+                  <td><a href="https://huggingface.co/Good-Fellow/NativeRUA-9B-RoboTwin" target="_blank" rel="noopener">NativeRUA-9B-RoboTwin (Ours, Clean-Only)</a></td>
+                  <td>RGB</td><td>None</td><td>70.8</td><td class="best">55.6</td><td class="best">63.2</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 3. LIBERO Series -->
+        <div id="bench-libero">
+          <div class="chart-card">
+            <div class="chart-card-head">
+              <h3>LIBERO, LIBERO-PRO and LIBERO-Plus</h3>
+              <span class="chart-hint">19,930 episodes &middot; Trained on standard LIBERO inits 10&ndash;45</span>
+            </div>
+            <div id="chart-libero"></div>
+          </div>
+
+          <div class="table-wrap" tabindex="0" role="region" aria-label="LIBERO results table">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Method</th>
+                  <th>Size / Ctx</th>
+                  <th>Spatial</th>
+                  <th>Object</th>
+                  <th>Goal</th>
+                  <th>Long</th>
+                  <th>LIBERO (2k)</th>
+                  <th>PRO (7.9k, ZS)</th>
+                  <th>Plus (10k, ZS)</th>
+                  <th>3-Bench Avg.</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>OpenVLA-OFT</td>
+                  <td>7B</td><td>97.6</td><td>98.4</td><td>97.9</td><td class="best">94.5</td>
+                  <td class="best">97.1</td><td>23.3</td><td>69.6</td><td>63.3</td>
+                </tr>
+                <tr>
+                  <td>&pi;<sub>0.5</sub></td>
+                  <td>3B</td><td class="best">98.8</td><td>98.2</td><td class="best">98.0</td><td>92.4</td>
+                  <td>96.9</td><td>53.3</td><td class="best">85.7</td><td>78.6</td>
+                </tr>
+                <tr>
+                  <td>PEAR</td>
+                  <td>27B / 256k</td><td>85.8</td><td>97.0</td><td>61.4</td><td>53.2</td>
+                  <td>74.4</td><td>62.1</td><td>62.2</td><td>66.2</td>
+                </tr>
+                <tr class="ours-row">
+                  <td><a href="https://huggingface.co/Good-Fellow/NativeRUA-9B-Libero" target="_blank" rel="noopener">NativeRUA-9B-Libero (Ours)</a></td>
+                  <td>9B / 32k</td><td>95.4</td><td class="best">99.2</td><td>95.8</td><td>92.6</td>
+                  <td>95.8</td><td class="best">74.2</td><td>83.3</td><td class="best">84.4</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="ablations">
+      <div class="container">
+        <h2 class="section-title">Controlled Ablation Studies</h2>
+        <p class="section-sub">
+          14 controlled LIBERO ablation variants (996 scored OOD episodes each) and 4 rounds of clean-only RoboTwin 2.0 training.
+        </p>
+
+        <div class="turn-tabs" data-tab-group="ablations" role="tablist" aria-label="Ablation studies">
+          <button class="tab-btn" data-tab="ab-ground" id="tab-ab-ground" role="tab" aria-controls="panel-ab-ground" type="button" aria-selected="true">Spatial Grounding</button>
+          <button class="tab-btn" data-tab="ab-traj" id="tab-ab-traj" role="tab" aria-controls="panel-ab-traj" type="button" tabindex="-1" aria-selected="false">Trajectory Frame</button>
+          <button class="tab-btn" data-tab="ab-runtime" id="tab-ab-runtime" role="tab" aria-controls="panel-ab-runtime" type="button" tabindex="-1" aria-selected="false">Runtime &amp; Memory</button>
+          <button class="tab-btn" data-tab="ab-rl" id="tab-ab-rl" role="tab" aria-controls="panel-ab-rl" type="button" tabindex="-1" aria-selected="false">Guarded RL &amp; W1 Loss</button>
+        </div>
+
+        <div class="turn-panel" data-panel-group="ablations" data-panel="ab-ground" id="panel-ab-ground" role="tabpanel" aria-labelledby="tab-ab-ground">
+          <div class="figure-wrap">
+            <a class="zoom-picture" href="static/images/fig_ablation_grounding.png" aria-label="Enlarge image: Factorized 3D spatial grounding ablation"><img src="static/images/fig_ablation_grounding.png" alt="Factorized 3D spatial grounding ablation" width="2200" height="649" decoding="async" loading="lazy"></a>
+            <p class="figure-caption">
+              <strong>Factorized 3D spatial grounding prevents OOD collapse.</strong>
+              Hardcoded HSV scripts memorize in-domain scenes (99.0% LIBERO) but drop to 32.3% on LIBERO-PRO and 30.7% on LIBERO-Plus.
+              Coordinate-grid 2D localization + calibrated 3D triangulation dramatically lifts zero-shot OOD transfer (and adds <strong>+35.1 pp</strong> on RoboTwin 2.0 Round-1 SFT: 17.5% &rarr; 52.6%).
+            </p>
+          </div>
+        </div>
+
+        <div class="turn-panel" data-panel-group="ablations" data-panel="ab-traj" id="panel-ab-traj" role="tabpanel" aria-labelledby="tab-ab-traj" hidden>
+          <div class="figure-wrap">
+            <a class="zoom-picture" href="static/images/fig_ablation_trajectory.png" aria-label="Enlarge image: Object-relative base-frame 3D trajectory ablation"><img src="static/images/fig_ablation_trajectory.png" alt="Object-relative base-frame 3D trajectory ablation" width="2200" height="649" decoding="async" loading="lazy"></a>
+            <p class="figure-caption">
+              <strong>Base-frame object-relative 3D control resists robot-reset shifts.</strong>
+              Under LIBERO-Plus <code>Robot</code> initial-state shifts, object-anchored base-frame 3D control maintains <strong>91.7%</strong> accuracy, outperforming VLAs (4.1%&ndash;37.2%) and relative-delta PEAR (37.9%) by over <strong>+53.8 points</strong>.
+            </p>
+          </div>
+        </div>
+
+        <div class="turn-panel" data-panel-group="ablations" data-panel="ab-runtime" id="panel-ab-runtime" role="tabpanel" aria-labelledby="tab-ab-runtime" hidden>
+          <div class="figure-wrap">
+            <a class="zoom-picture" href="static/images/fig_ablation_runtime.png" aria-label="Enlarge image: Runtime and context projection ablation"><img src="static/images/fig_ablation_runtime.png" alt="Runtime and context projection ablation" width="2200" height="707" decoding="async" loading="lazy"></a>
+            <p class="figure-caption">
+              <strong>Event-bounded execution and 32k context projection stabilize multi-turn closed loops.</strong>
+              Removing context projection causes context-window overflows and stalls, while replacing event-bounded cells with open-loop execution prevents online recovery after missed grasps.
+            </p>
+          </div>
+        </div>
+
+        <div class="turn-panel" data-panel-group="ablations" data-panel="ab-rl" id="panel-ab-rl" role="tabpanel" aria-labelledby="tab-ab-rl" hidden>
+          <div class="figure-wrap">
+            <a class="zoom-picture" href="static/images/fig_ablation_rl.png" aria-label="Enlarge image: Guarded turn-level online GRPO and consolidation ablation"><img src="static/images/fig_ablation_rl.png" alt="Guarded turn-level online GRPO and consolidation ablation" width="2200" height="674" decoding="async" loading="lazy"></a>
+            <p class="figure-caption">
+              <strong>Guarded turn-level online GRPO + SFT consolidation drives monotonic gains.</strong>
+              Naive episode GRPO without early-turn exemption and KL/SFT anchoring collapses LIBERO-Long from 74.0% to 14.0%.
+              Alternating guarded turn-level GRPO with consolidation lifts LIBERO-Long to <strong>93.0%</strong> and three-benchmark average monotonically to <strong>84.4%</strong>; 1D Wasserstein-1 numeric loss adds <strong>+5.7 pp</strong> on LIBERO-Plus.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="speed">
+      <div class="container">
+        <h2 class="section-title">Sub-Second Inference Speed on One RTX 5090</h2>
+        <p class="section-sub">
+          Structured coordinate-grid reasoning and Python primitives yield <strong>7.22 accepted tokens per 8-token speculative verification step</strong>, shifting the largest share of episode time from VLM planning to simulated robot execution.
+        </p>
+
+        <div class="speed-grid">
+          <div class="speed-card">
+            <div class="speed-val">341.4 tok/s</div>
+            <div class="speed-label">Lossless BF16 + Speculative<br>(3.7&times; &middot; 1.43 s/call)</div>
+          </div>
+          <div class="speed-card">
+            <div class="speed-val">810.0 tok/s</div>
+            <div class="speed-label">FP8 Fused + Speculative<br>(8.8&times; &middot; 0.88 s/call &middot; 10.9 GB)</div>
+          </div>
+          <div class="speed-card highlight">
+            <div class="speed-val">1,009.7 tok/s</div>
+            <div class="speed-label">Mixed FP4/FP8 + Speculative<br>(11.0&times; &middot; 0.75 s/call &middot; 8.3 GB)</div>
+          </div>
+          <div class="speed-card">
+            <div class="speed-val">24% VLM</div>
+            <div class="speed-label">Down from 67% VLM share<br>(3.1s VLM vs 9.8s robot)</div>
+          </div>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-card-head">
+            <h3>Episode time on one RTX 5090</h3>
+            <span class="chart-hint">345 LIBERO episodes solved by all configurations. Bars show seconds per episode.</span>
+          </div>
+          <div id="chart-speed"></div>
+        </div>
+
+        <div class="figure-wrap">
+          <a class="zoom-picture" href="static/images/fig_inference_speed.png" aria-label="Enlarge image: Inference speed benchmark figure from the paper"><img src="static/images/fig_inference_speed.png" alt="Inference speed benchmark figure from the paper" width="2200" height="707" decoding="async" loading="lazy"></a>
+          <p class="figure-caption">
+            <strong>Single-instance closed-loop inference speed of Native-RUA-9B on one RTX 5090.</strong>
+            Pooled success rate over 3&times;400 = 1,200 held-out LIBERO episodes stays flat at 92.8%&ndash;93.6% (vs 94.6% uncached BF16, within <code>T=1.0</code> sampling variance) while VLM wall-clock time shrinks 5.4&times;&ndash;6.4&times;.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="real-robot">
+      <div class="container">
+        <h2 class="section-title">Physical Dual-Arm Demonstrations on Tianji Marvin M6</h2>
+        <p class="section-sub">
+          Pure RGB from 3 calibrated RealSense cameras (1 fixed overhead D435 + 2 wrist D405 with depth disabled) on a 14-DoF dual-arm robot via <code>nativerua.adapters.tianji_robot</code>.
+        </p>
+
+        <div class="figure-wrap">
+          <a class="zoom-picture" href="static/images/fig_real_demos.png" aria-label="Enlarge image: Physical dual-arm demonstrations on Tianji Marvin M6: Cat Drawing, Cover Blocks, Cap Pen, and Tic-Tac-Toe"><img src="static/images/fig_real_demos.png" alt="Physical dual-arm demonstrations on Tianji Marvin M6: Cat Drawing, Cover Blocks, Cap Pen, and Tic-Tac-Toe" width="1605" height="2200" decoding="async" loading="lazy"></a>
+          <p class="figure-caption">
+            <strong>Physical dual-arm demonstrations on Tianji Marvin M6 (head-camera RGB keyframes).</strong>
+            Each task shows eight chronological keyframes alongside its task prompt; top-right insets in <strong>(a)</strong> magnify the rectified paper canvas from the right-wrist RGB camera.
+          </p>
+        </div>
+
+        <div class="real-grid">
+          <div class="real-card">
+            <h3>(a) Cat Drawing &mdash; Precision Planar Tool Use</h3>
+            <p>
+              Grasps a yellow marker and runs a torque-guarded contact probe (3.0 N&middot;m threshold) until live RGB confirms ink deposition on the tilted paper plane (<code>z = 0.709 m</code>), then traces all 28 strokes across 5 visual-checkpoint batches over 432 RGB frames.
+            </p>
+          </div>
+          <div class="real-card">
+            <h3>(b) Cover Blocks &mdash; Memory-Ordered Manipulation</h3>
+            <p>
+              In a continuous 10-turn session (612 RGB frame groups), both arms cover green, blue, and yellow blocks with inverted cups, retain occluded cup-to-block assignments in persistent sandbox state, and uncover them strictly in the requested order (yellow &rarr; green &rarr; blue).
+            </p>
+          </div>
+          <div class="real-card">
+            <h3>(c) Cap Pen &mdash; Midair Bimanual Assembly</h3>
+            <p>
+              Picks up the separated pen barrel and transparent cap from the tabletop, brings them to a midair meeting pose, aligns barrel and cap coaxially from multi-view RGB to seat the cap in staged increments, and verifies zero-slip solo retention.
+            </p>
+          </div>
+          <div class="real-card">
+            <h3>(d) Tic-Tac-Toe &mdash; Interactive Stateful Board Play</h3>
+            <p>
+              Plays live against a human on a calibrated 3&times;3 board (&le; 0.76 mm hand&ndash;eye consistency across 76 checkpoints), re-reading occupancy from head RGB after each human move, recovering online from a Move-4 human handoff correction, and winning on Move 7.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="models">
+      <div class="container">
+        <h2 class="section-title">Released Checkpoints &amp; Dataset</h2>
+        <p class="section-sub">
+          All four BF16 checkpoints (<code>Qwen3.5-9B</code> backbone, frozen ViT) and the curated training dataset are publicly hosted on HuggingFace.
+        </p>
+
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Checkpoints and dataset table">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Artifact</th>
+                <th>Stage / Scope</th>
+                <th>Benchmark Summary</th>
+                <th>Serving / Use</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  <a href="https://huggingface.co/Good-Fellow/NativeRUA-9B-CPT" target="_blank" rel="noopener">
+                    <img src="static/images/logos/hf.svg" alt="" class="hf-inline-icon"><strong>NativeRUA-9B-CPT</strong>
+                  </a>
+                </td>
+                <td>Stage-1 CPT Base</td>
+                <td style="text-align:left;white-space:normal;">1-epoch cross-benchmark robot code + 127k CoT VQA initialization (shared base for all SFT/RL stages)</td>
+                <td><code>scripts/train_sft.sh</code></td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="https://huggingface.co/Good-Fellow/NativeRUA-9B-RoboDojo" target="_blank" rel="noopener">
+                    <img src="static/images/logos/hf.svg" alt="" class="hf-inline-icon"><strong>NativeRUA-9B-RoboDojo</strong>
+                  </a>
+                </td>
+                <td>RoboDojo (42 Tasks)</td>
+                <td style="text-align:left;white-space:normal;"><strong>52.9% SR / 61.7 Score</strong> (w/o Open) &middot; <strong>51.3% SR / 59.8 Score</strong> (All 5-Dim, 6,300 eps)</td>
+                <td><code>T=0.0</code>, <code>65536</code> ctx</td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="https://huggingface.co/Good-Fellow/NativeRUA-9B-RoboTwin" target="_blank" rel="noopener">
+                    <img src="static/images/logos/hf.svg" alt="" class="hf-inline-icon"><strong>NativeRUA-9B-RoboTwin</strong>
+                  </a>
+                </td>
+                <td>RoboTwin 2.0 (50 Tasks)</td>
+                <td style="text-align:left;white-space:normal;"><strong>70.8%</strong> Clean &middot; <strong>55.6%</strong> Zero-Shot Rand. &middot; <strong>63.2%</strong> Avg. (Clean-Only training, 10,000 eps)</td>
+                <td><code>T=0.0</code>, <code>49152</code> ctx</td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="https://huggingface.co/Good-Fellow/NativeRUA-9B-Libero" target="_blank" rel="noopener">
+                    <img src="static/images/logos/hf.svg" alt="" class="hf-inline-icon"><strong>NativeRUA-9B-Libero</strong>
+                  </a>
+                </td>
+                <td>LIBERO Series (19,930 Eps)</td>
+                <td style="text-align:left;white-space:normal;"><strong>95.8%</strong> Std (2k) &middot; <strong>74.2%</strong> PRO (7.9k, ZS) &middot; <strong>83.3%</strong> Plus (10k, ZS) &middot; <strong>84.4%</strong> 3-Bench Avg.</td>
+                <td><code>T=1.0</code>, <code>32768</code> ctx</td>
+              </tr>
+              <tr>
+                <td>
+                  <a href="https://huggingface.co/datasets/Good-Fellow/NativeRUA-Dataset" target="_blank" rel="noopener">
+                    <img src="static/images/logos/hf.svg" alt="" class="hf-inline-icon"><strong>NativeRUA-Dataset</strong>
+                  </a>
+                </td>
+                <td>Open-Source Corpus</td>
+                <td style="text-align:left;white-space:normal;">Stage-1 CPT corpus + Stage-2 curated Pure-RGB Visual-Grid / Demo2Code trajectories (RoboDojo, RoboTwin 2.0, LIBERO) &amp; RoboDojo training layouts</td>
+                <td><code>--repo-type dataset</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="copy-box">
+          <button class="copy-btn" data-copy-target="hf-cli-code">Copy</button>
+<pre id="hf-cli-code">pip install -U "huggingface_hub[cli]"
+
+# Download Native-RUA checkpoints (BF16)
+huggingface-cli download Good-Fellow/NativeRUA-9B-CPT      --local-dir ./checkpoints/NativeRUA-9B-CPT
+huggingface-cli download Good-Fellow/NativeRUA-9B-RoboDojo --local-dir ./checkpoints/NativeRUA-9B-RoboDojo
+huggingface-cli download Good-Fellow/NativeRUA-9B-RoboTwin --local-dir ./checkpoints/NativeRUA-9B-RoboTwin
+huggingface-cli download Good-Fellow/NativeRUA-9B-Libero   --local-dir ./checkpoints/NativeRUA-9B-Libero
+
+# Download the open-source training dataset
+huggingface-cli download --repo-type dataset Good-Fellow/NativeRUA-Dataset --local-dir ./data/NativeRUA-Dataset</pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="BibTeX">
+      <div class="container">
+        <h2 class="section-title">BibTeX</h2>
+        <div class="copy-box">
+          <button class="copy-btn" data-copy-target="bibtex-code">Copy</button>
+<pre id="bibtex-code">@misc{wang2026nativerualearninguserobots,
+  title={Native-RUA: Learning to Use Robots Beyond Action Policies},
+  author={Zidong Wang and Bolun Wang and Zile Wang and Runjia Qian and Guanjie Chen and Fan Xie and Xiaoyang Tang and Yaokun Li and Yuhan Zhou and Xingyu Lai and Zeyu Lu and Xiangyuan Xue and Fan Wu and Yunyi Li and Zexiang Liu and Fei Kang and Mengyin An and Yaohui Wang and Wanli Ouyang and Yang Liu and Yangguang Li},
+  year={2026},
+  eprint={2612.28879},
+  archivePrefix={arXiv},
+  primaryClass={cs.RO},
+  url={https://arxiv.org/abs/2612.28879},
+}</pre>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <p>
+        <strong>Native-RUA</strong> &middot;
+        <a href="https://arxiv.org/abs/2612.28879" target="_blank" rel="noopener">Paper (arXiv)</a> &middot;
+        <a href="https://github.com/WZDTHU/NativeRUA" target="_blank" rel="noopener">GitHub</a> &middot;
+        <a href="https://huggingface.co/collections/Good-Fellow/nativerua" target="_blank" rel="noopener">HuggingFace Models</a> &middot;
+        <a href="https://huggingface.co/datasets/Good-Fellow/NativeRUA-Dataset" target="_blank" rel="noopener">HuggingFace Dataset</a>
+      </p>
+      <p>Code released under the Apache License 2.0. <a class="back-top" href="#top">Back to top &uarr;</a></p>
+    </div>
+  </footer>
+
+  <dialog class="lightbox" id="image-lightbox" aria-labelledby="lightbox-caption">
+    <div class="lightbox-body">
+      <form method="dialog" class="lightbox-controls">
+        <button type="submit" class="lightbox-close" autofocus>Close</button>
+      </form>
+      <figure>
+        <img alt="">
+        <figcaption id="lightbox-caption"></figcaption>
+      </figure>
+    </div>
+  </dialog>
+
+</body>
+</html>
