@@ -116,6 +116,16 @@ huggingface-cli download --repo-type dataset Good-Fellow/NativeRUA-Dataset --loc
 
 Operating purely from 3 calibrated RGB cameras on a 14-DoF Tianji Marvin M6 robot at sub-second per-call latency, **Native-RUA-9B** performs contact-probed 28-stroke drawing, occluded memory-ordered manipulation, midair bimanual pen capping, and live human-interactive tic-tac-toe.
 
+### 5. [RUA-Leaderboards](https://littleor.github.io/RUA-Leaderboards/) Public Submissions & Interactive 3D Replays
+
+Full verified rollouts (turn-by-turn model traces, camera images, USD scenes, and PhysX/MuJoCo states for interactive 3D replay) have been submitted to **[Littleor/RUA-Leaderboards](https://github.com/Littleor/RUA-Leaderboards)**:
+
+| Board | Episodes | Reported Result | Public Trace & Replay Dataset |
+| :--- | :---: | :---: | :--- |
+| [**LIBERO**](https://littleor.github.io/RUA-Leaderboards/libero/) | 2,000 | **94.8% SR** (`1,895 / 2,000`) | [`Good-Fellow/nativerua-9b-libero-eval-results`](https://huggingface.co/datasets/Good-Fellow/nativerua-9b-libero-eval-results) |
+| [**RoboDojo**](https://littleor.github.io/RUA-Leaderboards/robodojo/model/nativerua-9b/) | 2,100 (1-seed) | **46.8% SR / 55.5 Score** (`983 / 2,100`; w/o Open `48.3% / 56.7`) | [`Good-Fellow/nativerua-9b-robodojo-eval-results`](https://huggingface.co/datasets/Good-Fellow/nativerua-9b-robodojo-eval-results) |
+| [**RoboDojo Real-time**](https://littleor.github.io/RUA-Leaderboards/) | 250 (25 Hz world) | **37.2% SR / 42.8 Score** (`93 / 250`; median `0.81 s/turn`, `33.8 s/sample`) | [`Good-Fellow/nativerua-9b-robodojo-realtime-eval-results`](https://huggingface.co/datasets/Good-Fellow/nativerua-9b-robodojo-realtime-eval-results) · [Serving Guide](scripts/robodojo_realtime/README.md) |
+
 ---
 
 ## Repository Structure
