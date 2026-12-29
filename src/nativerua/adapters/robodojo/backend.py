@@ -560,6 +560,29 @@ class Backend:
             self.env.query_support_arm_traj(env_idx=0)
         self.started = True
         self.native_actions = int(self.env.take_action_cnt[0])
+        self._rua_recorder = None
+        self._rua_saved = False
+        if self.options.get("rua_record", False) or os.environ.get("NATIVERUA_RUA_RECORD") == "1":
+            if 0 in getattr(self.env, "unstable_envs", set()):
+                raise RuntimeError("unstable_layout: native evaluator marked layout unstable at reset")
+            import importlib.util
+            rec_path = self.options.get("rua_recorder_path") or os.environ.get("RUA_RECORDER_PATH")
+            if not rec_path:
+                raise ValueError("Set backend.rua_recorder_path or RUA_RECORDER_PATH when rua_record=True")
+            spec_r = importlib.util.spec_from_file_location("_rua_recorder_mod", rec_path)
+            mod_r = importlib.util.module_from_spec(spec_r)
+            spec_r.loader.exec_module(mod_r)
+            self._rua_recorder = mod_r.Recorder(self.env, str(self.root / "Assets"))
+            if self.options.get("rua_realtime"):
+                rt_path = self.options.get("rua_realtime_path") or os.environ.get("RUA_REALTIME_PATH")
+                if not rt_path:
+                    raise ValueError("Set backend.rua_realtime_path or RUA_REALTIME_PATH when rua_realtime=True")
+                spec_rt = importlib.util.spec_from_file_location("_rua_realtime_mod", rt_path)
+                mod_rt = importlib.util.module_from_spec(spec_rt)
+                spec_rt.loader.exec_module(mod_rt)
+                self._rua_realtime = mod_rt.Realtime(self.env, self._rua_recorder)
+            else:
+                self._rua_realtime = None
         manager = self.env.robot_manager
         self.gripper_limits = {}
         for name, robot in self.robots.items():
@@ -986,6 +1009,8 @@ class Backend:
             if count != self.native_actions + 1:
                 raise RuntimeError("native action counter did not advance exactly once")
             self.native_actions = count
+            if getattr(self, "_rua_recorder", None) is not None and getattr(self, "_rua_realtime", None) is None:
+                self._rua_recorder.step(action)
             self.targets, self.joint_targets = updated, joint_targets
             after = self.read_state()
             if update_pose_from_ack:
@@ -1046,6 +1071,24 @@ class Backend:
         finally:
             self.active_request = None
 
+    def realtime_spend(self, seconds, what="model"):
+        if not self.started or getattr(self, "_rua_realtime", None) is None:
+            return {"steps": 0, "ended": bool(self.env.end_flag[0]) if hasattr(self, "env") else False, "unstable": False, "waits": [], "after": None}
+        self._rua_realtime.spend(float(seconds), what=str(what))
+        waits = self._rua_realtime.waits()
+        self._sync_physics_frame()
+        self.capture_cache.clear()
+        unstable = 0 in getattr(self.env, "unstable_envs", set())
+        ended = bool(self.env.end_flag[0]) or unstable
+        after = self.read_state() if not unstable else None
+        return {
+            "steps": sum(int(w.get("steps", 0)) for w in waits),
+            "ended": ended,
+            "unstable": unstable,
+            "waits": waits,
+            "after": after,
+        }
+
     def finalize(self, reason="finish"):
         if self.result is not None:
             return copy.deepcopy(self.result)
@@ -1061,6 +1104,12 @@ class Backend:
             self.result = {"success": None, "score": None, "terminal_reason": reason,
                            "counters": counters, "benchmark": "robodojo",
                            "native_action_budget": int(self.env.step_lim)}
+            if getattr(self, "_rua_recorder", None) is not None and not getattr(self, "_rua_saved", False):
+                try:
+                    self._rua_recorder.abandon()
+                except Exception:
+                    pass
+                self._rua_saved = True
             _json_write(self.artifacts / "private-outcome.json", self.result)
             return copy.deepcopy(self.result)
         if not self.env.end_flag[0]:
@@ -1080,6 +1129,9 @@ class Backend:
         self.result = {"success": success, "score": score, "terminal_reason": reason,
                        "counters": self._counters(), "benchmark": "robodojo",
                        "native_action_budget": int(self.env.step_lim)}
+        if getattr(self, "_rua_recorder", None) is not None and not getattr(self, "_rua_saved", False):
+            self._rua_recorder.save(self.artifacts / "rua_states.npz", self.artifacts / "rua_scene.usdc")
+            self._rua_saved = True
         _json_write(self.artifacts / "private-outcome.json", self.result)
         _json_write(self.artifacts / "capture-statistics.json", self.capture_stats)
         return copy.deepcopy(self.result)

@@ -148,7 +148,8 @@ class HarnessEpisode:
             event=self._loop_event,before_turn=self._before_turn,
             after_turn=self._after_turn,model_error_types=(GatewayError,),
             recover_no_action=self._recover_no_action,
-            request_observer=self.rec.request if self.model_config.get("record_actor_requests", False) else None)
+            request_observer=self.rec.request if self.model_config.get("record_actor_requests", False) else None,
+            on_model_reply=(self.session.spend_realtime_wait if getattr(self.session, "is_realtime", False) else None))
         result = loop.run()
         self.end,self.turns,self.tokens = result.end,result.turns,result.usage
         self.errors.extend(result.errors)

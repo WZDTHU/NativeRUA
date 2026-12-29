@@ -7,6 +7,7 @@
 [![GitHub](https://img.shields.io/badge/GitHub-WZDTHU%2FNativeRUA-181717?logo=github)](https://github.com/WZDTHU/NativeRUA)
 [![HF Models](https://img.shields.io/badge/HuggingFace-Model%20Collection-FFD21E?logo=huggingface&logoColor=000)](https://huggingface.co/collections/Good-Fellow/nativerua)
 [![HF Dataset](https://img.shields.io/badge/HuggingFace-NativeRUA--Dataset-FFD21E?logo=huggingface&logoColor=000)](https://huggingface.co/datasets/Good-Fellow/NativeRUA-Dataset)
+[![Native-RUA-9B on the RUA Leaderboard](https://raw.githubusercontent.com/Littleor/RUA-Leaderboards/badges/robodojo/nativerua-9b.svg)](https://littleor.github.io/RUA-Leaderboards/robodojo/model/nativerua-9b/)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
 <p align="center">

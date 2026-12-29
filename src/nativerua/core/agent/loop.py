@@ -104,7 +104,8 @@ class AgentLoop:
                  after_turn: Callable[[], None] = lambda: None,
                  model_error_types: tuple[type[Exception], ...] = (),
                  recover_no_action: Callable[[], str] | None = None,
-                 request_observer: Callable[[int, list, list], None] | None = None):
+                 request_observer: Callable[[int, list, list], None] | None = None,
+                 on_model_reply: Callable[[float, str], dict] | None = None):
         self.conversation, self.model, self.tools = conversation, model, tools
         self.execute, self.limits = execute, limits
         self.stop_reason, self.finish_result = stop_reason, finish_result
@@ -118,6 +119,7 @@ class AgentLoop:
         self.recover_no_action = recover_no_action
         self._length_recovered = False
         self.request_observer = request_observer
+        self.on_model_reply = on_model_reply
 
     def _result(self, end: str) -> LoopResult:
         return LoopResult(end, self.turns, self.tool_calls, dict(self.usage),
@@ -149,9 +151,11 @@ class AgentLoop:
                 messages = self.conversation.wire()
                 if self.request_observer is not None:
                     self.request_observer(self.turns + 1, copy.deepcopy(messages), copy.deepcopy(self.tools))
+                ask_t0 = time.perf_counter()
                 reply = self.model.ask(messages, self.tools,
                                        deadline=self.limits.deadline_monotonic,
                                        stop=lambda: bool(self.stop_reason()))
+                ask_wall_s = time.perf_counter() - ask_t0
             except self.model_error_types as error:
                 kind = getattr(error, "kind", None)
                 if kind in {"refused", "failing"}:
@@ -162,14 +166,23 @@ class AgentLoop:
             self.turns += 1
             for key in self.usage:
                 self.usage[key] += reply.usage.get(key, 0)
-            calls = [normalize_call(call, self.turns, index) for index, call in enumerate(reply.calls)]
+            waits_payload = []
+            wait_ended = False
+            if self.on_model_reply is not None:
+                w_res = self.on_model_reply(ask_wall_s, "model") or {}
+                waits_payload = list(w_res.get("waits") or [])
+                wait_ended = bool(w_res.get("ended"))
+            calls = [] if wait_ended else [normalize_call(call, self.turns, index) for index, call in enumerate(reply.calls)]
             self.tool_calls += len(calls)
             self.conversation.assistant(reply.text, calls, reply.raw_message.get("_blocks"),
                                         reply.reasoning if self.limits.history_reasoning else None)
             self.event("reply", {"turn": self.turns, "text": reply.text, "reasoning": reply.reasoning,
                        "calls": [call["function"]["name"] for call in calls],
                        "finish_reason": reply.finish_reason, "usage": reply.usage,
-                       "seconds": reply.seconds, "attempts": reply.attempts})
+                       "seconds": reply.seconds, "attempts": reply.attempts,
+                       **({"waits": waits_payload} if waits_payload else {})})
+            if wait_ended:
+                return self._result("episode_over")
             # The transport also rejects late replies. This gate ensures a custom
             # model client cannot turn an archived late answer into robot actions.
             if not calls:

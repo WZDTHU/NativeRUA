@@ -562,6 +562,20 @@ class NativeRoboDojoSession(Session):
         self.bridge.public_events.clear()
         return events
 
+    @property
+    def is_realtime(self):
+        return bool(((getattr(self.native, "spec", None) or {}).get("backend") or {}).get("rua_realtime"))
+
+    def spend_realtime_wait(self, seconds, what="model"):
+        res = self.bridge.native.call("realtime_spend", seconds=float(seconds), what=str(what))
+        if res.get("after") is not None:
+            self.bridge.state = res["after"]
+        if res.get("ended"):
+            self.over = True
+        if res.get("unstable"):
+            raise RuntimeError("infrastructure_failure: native evaluator marked layout unstable")
+        return res
+
     def tools(self):
         return _ROBODOJO_TOOLS
 

@@ -46,7 +46,7 @@ def main():
                 break
             try:
                 if operation not in {'describe','reset','read_state','capture','step','finalize','close',
-                                     'native_joint_step','hexa_call'}:
+                                     'native_joint_step','hexa_call','realtime_spend'}:
                     raise ValueError('Unknown native operation')
                 value = getattr(backend, WIRE_METHODS.get(operation, operation))(**message.get('params', {}))
                 reply = {'id': message['id'], 'ok': True, 'result': value}

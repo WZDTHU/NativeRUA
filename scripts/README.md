@@ -8,6 +8,7 @@ This directory contains clean, self-contained, environment-variable-driven scrip
 | [`eval_libero.sh`](eval_libero.sh) | Run a Pure-RGB LIBERO / LIBERO-PRO / LIBERO-Plus episode via `nativerua.harness.run` | `CONFIG_PATH`, `MODEL_CONFIG`, `OUT_DIR`, `LIBERO_PYTHON`, `LIBERO_ROOT` |
 | [`eval_robotwin.sh`](eval_robotwin.sh) | Run a Pure-RGB RoboTwin 2.0 episode via `nativerua.harness.run` | `CONFIG_PATH`, `MODEL_CONFIG`, `OUT_DIR` |
 | [`eval_robodojo.sh`](eval_robodojo.sh) | Run a Pure-RGB RoboDojo evaluation via `nativerua.harness.run` | `CONFIG_PATH`, `MODEL_CONFIG`, `OUT_DIR`, `ROBODOJO_ROOT` |
+| [`robodojo_realtime/`](robodojo_realtime/README.md) | Low-latency `TP=4` FP8 + official `Qwen3.5-9B` MTP-3 serving & RoboDojo Real-time integration (`graft_qwen35_mtp.py`, `serve_vllm_realtime.sh`) | `MODEL_PATH`, `TP_SIZE`, `QUANTIZATION`, `MTP_STEPS`, `RUA_RECORDER_PATH`, `RUA_REALTIME_PATH` |
 | [`eval_tianji.sh`](eval_tianji.sh) | Run the Tianji pure-RGB bimanual inference adapter (`cpu-sim`, `snapshot`, `isaac-cat`, `isaac-ttt`, or live robot) | `BACKEND`, `VLLM_URL`, `MODEL_NAME`, `THINKING_POLICY`, `SNAPSHOT_DIR`, `ALLOW_MOTION` |
 | [`run_demo2code.sh`](run_demo2code.sh) | Run Demo2Code trajectory-to-code synthesis or `qwen-check` dataset validation | `BENCHMARK`, `ACTION`, `DATA_DIR`, `OUT_DIR` |
 | [`train_sft.sh`](train_sft.sh) | Launch multi-GPU FSDP/HSDP SFT (frozen ViT + think/code weighting + 1D Wasserstein-1 numeric loss) | `BASE_MODEL`, `DATA_INDEX`, `OUTPUT_DIR`, `NPROC_PER_NODE`, `LR`, `EPOCHS`, `MAX_PIXELS` |
