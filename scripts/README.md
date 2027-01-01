@@ -12,7 +12,7 @@ This directory contains clean, self-contained, environment-variable-driven scrip
 | [`eval_tianji.sh`](eval_tianji.sh) | Run the Tianji pure-RGB bimanual inference adapter (`cpu-sim`, `snapshot`, `isaac-cat`, `isaac-ttt`, or live robot) | `BACKEND`, `VLLM_URL`, `MODEL_NAME`, `THINKING_POLICY`, `SNAPSHOT_DIR`, `ALLOW_MOTION` |
 | [`run_demo2code.sh`](run_demo2code.sh) | Run Demo2Code trajectory-to-code synthesis or `qwen-check` dataset validation | `BENCHMARK`, `ACTION`, `DATA_DIR`, `OUT_DIR` |
 | [`train_sft.sh`](train_sft.sh) | Launch multi-GPU FSDP/HSDP SFT (frozen ViT + think/code weighting + 1D Wasserstein-1 numeric loss) | `BASE_MODEL`, `DATA_INDEX`, `OUTPUT_DIR`, `NPROC_PER_NODE`, `LR`, `EPOCHS`, `MAX_PIXELS` |
-| [`train_rl.sh`](train_rl.sh) | Run Gate-A token alignment verification and Guarded On-Policy RL (Dr.GRPO / Step-GRPO / RLOO) | `INIT_CKPT`, `ROUND_DATA`, `OUTPUT_DIR`, `NPROC_PER_NODE`, `LR`, `KL_BETA`, `SFT_ANCHOR_WEIGHT` |
+| [`train_rl.sh`](train_rl.sh) | Run Guarded On-Policy RL (Dr.GRPO / Step-GRPO / GRPO / RLOO) with Schulman KL and synchronous SFT anchoring | `INIT_CKPT`, `SAMPLES_JSONL`, `OUTPUT_DIR`, `NPROC_PER_NODE`, `LR`, `KL_BETA`, `REF_MODEL_PATH`, `SFT_ANCHOR_WEIGHT`, `THINK_LOSS_WEIGHT`, `USE_TIS`, `DUAL_CLIP` |
 
 ---
 

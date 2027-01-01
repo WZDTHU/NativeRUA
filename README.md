@@ -40,16 +40,16 @@ Unlike short-horizon action policies (VLAs / WAMs) or zero-shot modular framewor
 
 ## Released Checkpoints & Dataset
 
-All BF16 model weights (`Qwen3.5-9B`, frozen ViT, Pure-RGB, `depth=False`, `skills=False`) and curated training datasets are publicly hosted on HuggingFace ([Native-RUA Collection](https://huggingface.co/collections/Good-Fellow/nativerua)):
+All BF16 model weights (`Qwen3.5-9B`, frozen ViT, Pure-RGB, `depth=False`, `skills=False`) and curated training datasets are publicly hosted on HuggingFace ([Native-RUA Collection](https://huggingface.co/collections/Good-Fellow/nativerua)). All three benchmark checkpoints share the same Stage-1 initialization ([`NativeRUA-9B-CPT`](https://huggingface.co/Good-Fellow/NativeRUA-9B-CPT)) and undergo separate benchmark-specific Stage 2–3 post-training (rather than a single final weight evaluated across all three benchmarks):
 
 ### Model Checkpoints
 
 | Checkpoint | Stage / Backbone | Benchmark & Protocol | Key Performance Summary | Serving Config |
 | :--- | :--- | :--- | :--- | :--- |
 | [**`NativeRUA-9B-CPT`**](https://huggingface.co/Good-Fellow/NativeRUA-9B-CPT) | Stage-1 CPT (`Qwen3.5-9B`) | Shared initialization for all downstream SFT & RL stages | Cross-benchmark robot-code & 127k CoT VQA continual pre-training (1 epoch, frozen ViT) | Base init for `scripts/train_sft.sh` |
-| [**`NativeRUA-9B-RoboDojo`**](https://huggingface.co/Good-Fellow/NativeRUA-9B-RoboDojo) | Stage-2 SFT + Stage-3 RL + Consolidation | **RoboDojo** (all 42 bimanual tasks, 3 seeds / 6,300 eps) | **52.9% SR / 61.7 Score** (w/o Open) · **51.3% SR / 59.8 Score** (All 5-Dim)<br>Gen `41.6` · Prec **`66.5`** · Long **`46.8`** · Mem `56.6` · Open `44.8` | `T=0.0`, `max_model_len=65536` |
-| [**`NativeRUA-9B-RoboTwin`**](https://huggingface.co/Good-Fellow/NativeRUA-9B-RoboTwin) | Clean-Only 4-Round SFT + Step-GRPO | **RoboTwin 2.0** (all 50 bimanual tasks, 100 seeds / 10,000 eps, zero randomized training) | **70.8%** Clean · **55.6%** Zero-Shot Rand. · **63.2%** Avg. (Macro; 0/50 zero-SR tasks) | `T=0.0`, `max_model_len=49152` |
-| [**`NativeRUA-9B-Libero`**](https://huggingface.co/Good-Fellow/NativeRUA-9B-Libero) | Visual-Grid SFT + 14-Round Step-GRPO | **LIBERO Series** (19,930 official eps: Standard 2k + Zero-Shot PRO 7.9k + Zero-Shot Plus 10k) | **95.8%** LIBERO-2k (`Spatial 95.4 / Object 99.2 / Goal 95.8 / Long 92.6`)<br>**74.2%** LIBERO-PRO (7.9k) · **83.3%** LIBERO-Plus (10k) · **84.4%** 3-Bench Avg. | `T=1.0`, `max_model_len=32768` |
+| [**`NativeRUA-9B-RoboDojo`**](https://huggingface.co/Good-Fellow/NativeRUA-9B-RoboDojo) | Stage-2 SFT + Balanced RSFT Consolidation & Weight Soup | **RoboDojo** (all 42 bimanual tasks, 3 seeds / 6,300 eps) | **52.9% SR / 61.7 Score** (4-Dim w/o Open) · **51.3% SR / 59.8 Score** (5-Dim Macro; **50.1%** episode-micro `3,155/6,300`)<br>Gen `41.6` · Prec **`66.5`** · Long **`46.8`** · Mem `56.6` · Open `44.8` | `T=0.0`, `max_model_len=65536` |
+| [**`NativeRUA-9B-RoboTwin`**](https://huggingface.co/Good-Fellow/NativeRUA-9B-RoboTwin) | Clean-Only 4-Round SFT + Guarded Step-GRPO (`KL=0.055`, `SFT-Anchor=0.22`) | **RoboTwin 2.0** (all 50 bimanual tasks, 100 seeds: `9,751/10,000` valid after excluding 249 upstream SAPIEN scene-init failures) | **70.8%** Clean (`4,886` valid) · **55.6%** Zero-Shot Rand. (`4,865` valid) · **63.2%** Avg. (0/50 zero-SR tasks) | `T=0.0`, `max_model_len=49152` |
+| [**`NativeRUA-9B-Libero`**](https://huggingface.co/Good-Fellow/NativeRUA-9B-Libero) | Visual-Grid SFT + 14-Round Guarded Step-GRPO (`KL=0.06→0.055`, `SFT-Anchor=0.20→0.22`) | **LIBERO Series** (19,930 official eps: Standard 2k `inits 0–49`, unseen `0–9` = `95.3%` + PRO 7.9k + Plus 10k) | **95.8%** LIBERO-2k (`Spatial 95.4 / Object 99.2 / Goal 95.8 / Long 92.6`)<br>**74.2%** LIBERO-PRO (7.9k) · **83.3%** LIBERO-Plus (10k) · **84.4%** 3-Bench Avg. | `T=1.0`, `max_model_len=32768` |
 
 ### Open-Source Dataset
 
@@ -116,15 +116,20 @@ huggingface-cli download --repo-type dataset Good-Fellow/NativeRUA-Dataset --loc
 
 Operating purely from 3 calibrated RGB cameras on a 14-DoF Tianji Marvin M6 robot at sub-second per-call latency, **Native-RUA-9B** performs contact-probed 28-stroke drawing, occluded memory-ordered manipulation, midair bimanual pen capping, and live human-interactive tic-tac-toe.
 
-### 5. [RUA-Leaderboards](https://littleor.github.io/RUA-Leaderboards/) Public Submissions & Interactive 3D Replays
+### 5. [RUA-Leaderboards](https://littleor.github.io/RUA-Leaderboards/) Public Submissions & Evaluation Provenance
 
-Full verified rollouts (turn-by-turn model traces, camera images, USD scenes, and PhysX/MuJoCo states for interactive 3D replay) have been submitted to **[Littleor/RUA-Leaderboards](https://github.com/Littleor/RUA-Leaderboards)**:
+Full verified rollouts (turn-by-turn model traces, camera images, USD scenes, and PhysX/MuJoCo states for interactive 3D replay) have been submitted to **[Littleor/RUA-Leaderboards](https://github.com/Littleor/RUA-Leaderboards)** as **independent public evaluation runs** separate from the paper's 3-seed / 19,930-episode tables above:
 
 | Board | Episodes | Reported Result | Public Trace & Replay Dataset |
 | :--- | :---: | :---: | :--- |
-| [**LIBERO**](https://littleor.github.io/RUA-Leaderboards/libero/) | 2,000 | **94.8% SR** (`1,895 / 2,000`) | [`Good-Fellow/nativerua-9b-libero-eval-results`](https://huggingface.co/datasets/Good-Fellow/nativerua-9b-libero-eval-results) |
-| [**RoboDojo**](https://littleor.github.io/RUA-Leaderboards/robodojo/model/nativerua-9b/) | 2,100 (1-seed) | **46.8% SR / 55.5 Score** (`983 / 2,100`; w/o Open `48.3% / 56.7`) | [`Good-Fellow/nativerua-9b-robodojo-eval-results`](https://huggingface.co/datasets/Good-Fellow/nativerua-9b-robodojo-eval-results) |
-| [**RoboDojo Real-time**](https://littleor.github.io/RUA-Leaderboards/) | 250 (25 Hz world) | **37.2% SR / 42.8 Score** (`93 / 250`; median `0.81 s/turn`, `33.8 s/sample`) | [`Good-Fellow/nativerua-9b-robodojo-realtime-eval-results`](https://huggingface.co/datasets/Good-Fellow/nativerua-9b-robodojo-realtime-eval-results) · [Serving Guide](scripts/robodojo_realtime/README.md) |
+| [**LIBERO**](https://littleor.github.io/RUA-Leaderboards/libero/) | 2,000 (independent rerun, `T=1.0`) | **94.8% SR** (`1,895 / 2,000`; unseen `inits 0–9`: `376 / 400 = 94.0%`) | [`Good-Fellow/nativerua-9b-libero-eval-results`](https://huggingface.co/datasets/Good-Fellow/nativerua-9b-libero-eval-results) |
+| [**RoboDojo**](https://littleor.github.io/RUA-Leaderboards/robodojo/model/nativerua-9b/) | 2,100 (independent 1-seed rerun) | **46.8% micro SR / 55.5 Score** (`983 / 2,100`; 5-Dim Macro `47.3% / 56.0`; 4-Dim w/o Open `48.3% / 56.7`) | [`Good-Fellow/nativerua-9b-robodojo-eval-results`](https://huggingface.co/datasets/Good-Fellow/nativerua-9b-robodojo-eval-results) |
+| [**RoboDojo Real-time**](https://littleor.github.io/RUA-Leaderboards/) | 250 (25 Hz continuous world) | **37.2% SR / 42.8 Score** (`93 / 250`; median `0.81 s/turn`, `33.8 s/sample`) | [`Good-Fellow/nativerua-9b-robodojo-realtime-eval-results`](https://huggingface.co/datasets/Good-Fellow/nativerua-9b-robodojo-realtime-eval-results) · [Serving Guide](scripts/robodojo_realtime/README.md) |
+
+> **Provenance note on Paper vs. RUA-Leaderboards numbers (same released checkpoints):**
+> - **RoboDojo (`51.3%` paper 3-seed vs. `46.8%` leaderboard 1-seed):** The paper reports the 3-seed, 6,300-episode **5-dimension equal-weighted macro average** (`50.93% / 51.25% / 51.57%`, mean `51.25 ± 0.32%`; episode-weighted micro average `3,155 / 6,300 = 50.08%`, `1,047 / 1,053 / 1,055` successes per seed) evaluated on the pre-update RoboDojo environment. The later `RUA-Leaderboards` 1-seed submission (`983 / 2,100`) differs for four measured reasons: (1) **aggregation metric** (`-0.5 pp`: episode-weighted micro `46.8%` vs. 5-dim macro `47.3%`, as 12 `Generalization` tasks carry 600 episodes); (2) **upstream RoboDojo commit `c178b386` scoring rule changes** (e.g., stricter `play_Xylophone` mallet-center functional-bbox check); (3) **pure-URDF compliance update** (`jammed=0.90`, removing fitted base offsets without retraining the 9B weights, lowering `Memory` from `55.0%` to `45.3%`, notably `swap_blocks` `100% → 52%`); and (4) **`261 / 2,100` (12.4%) `1800 s` wall-clock timeouts** caused by running 96 concurrent simulation workers against a single 8-GPU vLLM server (`~67 s/action`).
+> - **LIBERO (`95.8%` paper vs. `94.8%` leaderboard):** Both evaluate the identical released `Good-Fellow/NativeRUA-9B-Libero` (`Step-GRPO r14`) checkpoint under official stochastic `T=1.0` sampling across all 2,000 standard episodes (`inits 0–49`, with `10–45` used in demonstration conversion and `46–49` in validation; strictly unseen `inits 0–9` scores `95.3%` in the paper and `94.0%` in the independent leaderboard rerun).
+> - **RoboTwin 2.0 denominators:** Of 10,000 planned episodes (5,000 clean + 5,000 randomized at `seed >= 100000`), 249 upstream SAPIEN scene-initialization failures (114 clean, 135 randomized) are excluded from the valid denominators (`4,886` clean and `4,865` randomized), while all model errors and timeouts count strictly as failures.
 
 ---
 
@@ -293,7 +298,10 @@ BASE_MODEL=/path/to/Qwen3.5-9B DATA_INDEX=/path/to/index.json OUTPUT_DIR=./runs/
   THINK_WEIGHT=0.6 NUM_WEIGHT=0.25 bash scripts/train_sft.sh
 
 # Stage-3 Guarded On-Policy RL: record rollouts via proxy.py -> build_round.py -> train_rl.sh
-INIT_CKPT=./runs/sft/epoch-2 SAMPLES_JSONL=./runs/rl_round/samples.jsonl OUTPUT_DIR=./runs/rl \
+# (supports Schulman KL via KL_BETA & synchronous SFT anchor mixing via SFT_ANCHOR_WEIGHT)
+INIT_CKPT=./runs/sft/epoch-2 REF_MODEL_PATH=./runs/sft/epoch-2 \
+  SAMPLES_JSONL=./runs/rl_round/samples.jsonl OUTPUT_DIR=./runs/rl \
+  KL_BETA=0.055 SFT_ANCHOR_WEIGHT=0.22 THINK_LOSS_WEIGHT=0.60 USE_TIS=0 DUAL_CLIP=0 \
   bash scripts/train_rl.sh
 ```
 

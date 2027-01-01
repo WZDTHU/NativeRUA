@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Turn one round of RoboDojo RL rollouts into Standard GRPO / Dr.GRPO / RLOO / Success samples.
+"""Turn one round of online RL rollouts into guarded Dr.GRPO / GRPO / RLOO / Success samples.
 
-Upgraded after Round 1 (v001) post-mortem to align with MIT Han Lab PEAR (arXiv:2611.18562):
-  - Default --mode grpo: Standard GRPO A_i = (r_i - mean) / (std + 1e-6), zero-variance groups dropped.
-  - Default --weight-mode token-mean: sets per-turn sample weight = output_token_count (T_s) so
-    train_rl.py computes exact PEAR token-mean loss:
-        sum_s (lt_s.mean() * T_s) / sum_s T_s == (sum_s sum_t w_t l_t) / (sum_s T_s)
-    Also supports:
-      * episode-token-mean: weight = T_s / sum_{s' in ep} T_{s'} (exact token-mean inside episode + exact +/- zero-sum across episodes)
-      * episode-mean: original 1 / k_e weighting
-  - Default --turns-per-episode 64: keeps full trajectories (up to 64 turns) without aggressive turn subsampling.
-  - Prints & logs full per-task MIX group coverage and +/- weighted advantage balance audit.
+Default settings align directly with Native-RUA Appendix F.1 & Table 9:
+  - --mode drgrpo (default): mean-centered group advantage A_i = R_i - mean(R), without std division.
+    (--mode grpo / rloo / success remain available as explicit opt-in modes.)
+  - Zero-variance groups (all-0 or all-1) are dropped by default (--all1-pos-adv 0.0).
+  - --min-neg-turn 1 (default): exempts Turn 0 (1st observation turn) from negative gradients,
+    including on 1-turn failed episodes (no bypass when len(turns) <= min_neg_turn).
+  - --neg-cap-scope task (default) or group: caps aggregate weighted negative advantage mass
+    |sum(w * A_-)| <= neg_to_pos_cap * sum(w * A_+) per task (as used in training) or per group,
+    and audits BOTH per-group and per-task positive/negative advantage totals in round_stats.json.
+  - Records both raw_advantage (pre-guardrail) and advantage (post-clip / post-cap) per sample.
+  - Optional --sft-anchor-jsonl mixes clean SFT anchor turns (marked is_sft_anchor=True) into
+    samples.jsonl for synchronous SFT anchoring (--sft_anchor_weight > 0) in train_rl.py.
 """
 import argparse
 import collections
@@ -20,6 +22,7 @@ import json
 import random
 import sys
 from pathlib import Path
+
 
 class _ResultJsonAdapter:
     """Default episode reader for rollout directories containing result.json + rl_turns/."""
@@ -88,7 +91,6 @@ def _episode_key(adapter, gk, attempt) -> str:
 AD = _ResultJsonAdapter
 
 
-
 def episode_rows(root: Path, policy_version: str):
     for ep, v in AD.find_episodes(root):
         turns = sorted((ep / "rl_turns").glob("turn_*.json.gz"))
@@ -120,34 +122,62 @@ def _too_long(p_tok: int, o_tok: int, max_output: int, max_total: int) -> bool:
     return bool((max_output and o_tok > max_output) or (max_total and p_tok + o_tok > max_total))
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--root", required=True, type=Path)
-    ap.add_argument("--policy-version", required=True)
-    ap.add_argument("--round-seed", required=True, type=int)
-    ap.add_argument("--mode", choices=("grpo", "drgrpo", "rloo", "success"), default="grpo")
-    ap.add_argument("--weight-mode", choices=("token-mean", "episode-token-mean", "episode-mean"), default="episode-token-mean",
-                    help="Loss aggregation weighting (token-mean = exact PEAR loss_agg_mode: token-mean)")
-    ap.add_argument("--turns-per-episode", type=int, default=64)
-    ap.add_argument("--max-neg-turns", type=int, default=12, help="cap sampled turns on negative episodes (0=no cap) to prevent long looping bloat")
-    ap.add_argument("--group-size", type=int, required=True, help="episodes launched per group; missing ones count as invalid")
-    ap.add_argument("--out", required=True, type=Path)
-    ap.add_argument("--adapter", default="result_json",
-                    help="harness adapter (rl/adapters/<name>.py)")
-    ap.add_argument("--max-output-tokens", type=int, default=0)
-    ap.add_argument("--drop-post-success", action="store_true")
-    ap.add_argument("--max-total-tokens", type=int, default=48000)
-    ap.add_argument("--min-neg-turn", type=int, default=1, help="0-indexed turn floor for negative gradients (1 = exempt Turn 1)")
-    ap.add_argument("--neg-to-pos-cap", type=float, default=0.18, help="per-task max |neg_wA| / pos_wA cap (Zero-Unlearning guardrail)")
-    ap.add_argument("--max-abs-neg", type=float, default=0.25, help="clip negative episode advantage to >= -max_abs_neg")
-    ap.add_argument("--all1-pos-adv", type=float, default=0.30, help="gentle positive adv for ALL1 clean <=8-turn wins (0=disable)")
-    a = ap.parse_args()
+def _apply_neg_cap(samples, cap: float, scope: str):
+    """Enforce |sum(w * A_-)| <= cap * sum(w * A_+) per task or per group on RL samples."""
+    if cap < 0:
+        return {}
+    buckets = collections.defaultdict(lambda: {"pos_wA": 0.0, "neg_wA": 0.0})
+    for samp in samples:
+        if samp.get("is_sft_anchor"):
+            continue
+        bkey = samp["group"][0] if scope == "task" else tuple(samp["group"])
+        wa = float(samp["weight"]) * float(samp["advantage"])
+        if samp["advantage"] > 0:
+            buckets[bkey]["pos_wA"] += wa
+        elif samp["advantage"] < 0:
+            buckets[bkey]["neg_wA"] += wa
 
+    scales = {}
+    for bkey, agg in buckets.items():
+        pos_wa = agg["pos_wA"]
+        neg_wa = agg["neg_wA"]
+        if neg_wa < 0.0:
+            max_neg = cap * max(pos_wa, 0.0)
+            if abs(neg_wa) > max_neg:
+                scale = max_neg / max(abs(neg_wa), 1e-12)
+                scales[bkey] = scale
+                for samp in samples:
+                    if samp.get("is_sft_anchor"):
+                        continue
+                    skey = samp["group"][0] if scope == "task" else tuple(samp["group"])
+                    if skey == bkey and samp["advantage"] < 0:
+                        samp["advantage"] = float(samp["advantage"]) * scale
+    return scales
+
+
+def _summarize_wa_balance(samples):
+    """Compute post-cap weighted positive/negative advantage totals at both group and task granularity."""
+    by_task = collections.defaultdict(lambda: {"pos_wA": 0.0, "neg_wA": 0.0, "pos_turns": 0, "neg_turns": 0})
+    by_group = collections.defaultdict(lambda: {"pos_wA": 0.0, "neg_wA": 0.0, "pos_turns": 0, "neg_turns": 0})
+    for samp in samples:
+        if samp.get("is_sft_anchor"):
+            continue
+        tname = str(samp["group"][0])
+        gname = f"{samp['group'][0]}/{samp['group'][1]}" if len(samp["group"]) >= 2 else tname
+        wa = float(samp["weight"]) * float(samp["advantage"])
+        for bucket in (by_task[tname], by_group[gname]):
+            if samp["advantage"] > 0:
+                bucket["pos_wA"] += wa
+                bucket["pos_turns"] += 1
+            elif samp["advantage"] < 0:
+                bucket["neg_wA"] += wa
+                bucket["neg_turns"] += 1
+    return {k: dict(v) for k, v in sorted(by_task.items())}, {k: dict(v) for k, v in sorted(by_group.items())}
+
+
+def build_round(a):
     global AD
-    try:
-        AD = _ResultJsonAdapter
-    except (ImportError, ValueError) as e:
-        ap.error(f"--adapter {a.adapter}: {e}")
+    AD = _ResultJsonAdapter
     a.out.mkdir(parents=True, exist_ok=True)
 
     by_attempt = collections.defaultdict(list)
@@ -172,7 +202,8 @@ def main():
     by_task = collections.defaultdict(lambda: {
         "total_groups": 0, "mix_groups": 0, "zero_groups": 0, "dropped_invalid": 0,
         "pos_eps": 0, "neg_eps": 0, "pos_turns": 0, "neg_turns": 0,
-        "pos_tokens": 0, "neg_tokens": 0, "pos_wA": 0.0, "neg_wA": 0.0,
+        "pos_tokens": 0, "neg_tokens": 0, "pos_wA_pre_cap": 0.0, "neg_wA_pre_cap": 0.0,
+        "pos_wA": 0.0, "neg_wA": 0.0,
     })
 
     for gk in sorted(groups):
@@ -196,15 +227,16 @@ def main():
         var_r = sum((x - mean_r) ** 2 for x in rs) / len(rs)
         std_r = var_r ** 0.5
         for i, r in enumerate(valid):
-            if a.mode == "grpo":
-                r["advantage"] = 0.0 if std_r == 0.0 else (rs[i] - mean_r) / (std_r + 1e-6)
-            elif a.mode == "drgrpo":
+            if a.mode == "drgrpo":
                 r["advantage"] = rs[i] - mean_r
+            elif a.mode == "grpo":
+                r["advantage"] = 0.0 if std_r == 0.0 else (rs[i] - mean_r) / (std_r + 1e-6)
             elif a.mode == "rloo":
                 others = rs[:i] + rs[i + 1:]
                 r["advantage"] = rs[i] - sum(others) / len(others)
             else:
                 r["advantage"] = r["reward"]
+            r["raw_advantage"] = float(r["advantage"])
 
         is_zero = all(r["advantage"] == 0 for r in valid)
         if is_zero and a.all1_pos_adv > 0 and all(r["reward"] >= 1.0 for r in valid):
@@ -212,7 +244,8 @@ def main():
                 if r["n_records"] <= 8:
                     r["advantage"] = float(a.all1_pos_adv)
             is_zero = all(r["advantage"] == 0 for r in valid)
-        g["used"] = "zero_advantage" if is_zero else "trained" 
+        g["used"] = "zero_advantage" if is_zero else "trained"
+        g["raw_advantages"] = [round(float(r["raw_advantage"]), 6) for r in valid]
         if is_zero:
             tstat["zero_groups"] += 1
         else:
@@ -221,6 +254,7 @@ def main():
 
         for r in valid:
             key = _episode_key(AD, gk, r["attempt"])
+            raw_adv = float(r["raw_advantage"])
             adv = float(r["advantage"])
             if adv == 0.0:
                 continue
@@ -233,7 +267,6 @@ def main():
             k = min(cap, len(turns))
             chosen = sorted(rng.sample(range(len(turns)), k))
 
-            # Cache token counts once per turn (used for both length filter & token-mean weight)
             tok_cache = {}
             def get_tok(ti):
                 if ti not in tok_cache:
@@ -257,29 +290,26 @@ def main():
                 elif ps["excluded"] or ps["finish_kept"]:
                     post_success["by_episode"][key] = ps
                     excl |= set(ps["excluded"])
-            if adv < 0.0 and a.min_neg_turn > 0 and len(turns) > a.min_neg_turn:
-                excl |= set(range(a.min_neg_turn))
+            # Early-turn negative exemption applies unconditionally (even when len(turns) <= min_neg_turn)
+            if adv < 0.0 and a.min_neg_turn > 0:
+                excl |= set(range(min(a.min_neg_turn, len(turns))))
             if excl:
                 keep = [t for t in chosen if t not in excl]
                 spare = [t for t in range(len(turns)) if t not in excl and t not in chosen]
                 k = min(k, len(turns) - len(excl))
-                chosen = sorted(keep + rng.sample(spare, k - len(keep)))
+                chosen = sorted(keep + rng.sample(spare, max(0, k - len(keep))))
             if not chosen:
                 continue
 
-            # Compute output tokens for chosen turns
             o_toks = {ti: max(1, get_tok(ti)[1]) for ti in chosen}
             ep_o_sum = float(sum(o_toks.values()))
             scale_sub = float(len(turns) - len(excl)) / float(len(chosen)) if len(turns) - len(excl) > len(chosen) else 1.0
 
             if a.weight_mode == "token-mean":
-                # Exact PEAR token-mean (with unbiased Horvitz-Thompson scaling if turns were subsampled)
                 wts = {ti: float(o_toks[ti]) * scale_sub for ti in chosen}
             elif a.weight_mode == "episode-token-mean":
-                # Exact token-mean within episode + exact episode-level +/- zero-sum balance
                 wts = {ti: float(o_toks[ti]) / ep_o_sum for ti in chosen}
             else:
-                # Original episode-mean (1 / k_e)
                 wts = {ti: 1.0 / float(len(chosen)) for ti in chosen}
 
             if adv > 0:
@@ -293,31 +323,44 @@ def main():
                 if adv > 0:
                     tstat["pos_turns"] += 1
                     tstat["pos_tokens"] += ot
-                    tstat["pos_wA"] += w * adv
+                    tstat["pos_wA_pre_cap"] += w * adv
                 else:
                     tstat["neg_turns"] += 1
                     tstat["neg_tokens"] += ot
-                    tstat["neg_wA"] += w * adv
+                    tstat["neg_wA_pre_cap"] += w * adv
                 samples.append({
                     "episode": key, "episode_dir": str(ep), "turn_file": turns[ti].name,
                     "turn": ti, "n_turns": len(turns), "k": len(chosen),
                     "o_tokens": ot, "group": list(gk), "reward": r["reward"],
+                    "raw_advantage": raw_adv, "clipped_advantage": adv,
                     "advantage": adv, "weight": w, "policy_version": a.policy_version,
+                    "is_sft_anchor": False,
                 })
 
-    # Zero-Unlearning per-task neg_to_pos_cap enforcement
-    if a.neg_to_pos_cap >= 0:
-        for tname, v in by_task.items():
-            pos_wa = float(v["pos_wA"])
-            neg_wa = float(v["neg_wA"])
-            if neg_wa < 0.0:
-                max_neg = a.neg_to_pos_cap * max(pos_wa, 0.0)
-                if abs(neg_wa) > max_neg:
-                    scale = max_neg / max(abs(neg_wa), 1e-12)
-                    for samp in samples:
-                        if samp["group"][0] == tname and samp["advantage"] < 0:
-                            samp["advantage"] = float(samp["advantage"]) * scale
-                    v["neg_wA"] = neg_wa * scale
+    # Apply Zero-Unlearning negative-to-positive advantage mass cap (per-task or per-group)
+    cap_scales = _apply_neg_cap(samples, a.neg_to_pos_cap, a.neg_cap_scope)
+
+    # Audit post-cap balance at BOTH task and group granularity
+    post_by_task, post_by_group = _summarize_wa_balance(samples)
+    for tname, agg in post_by_task.items():
+        by_task[tname]["pos_wA"] = agg["pos_wA"]
+        by_task[tname]["neg_wA"] = agg["neg_wA"]
+
+    # Optional synchronous SFT anchor mixing (rows tagged is_sft_anchor=True for train_rl.py)
+    n_sft_anchors = 0
+    if a.sft_anchor_jsonl is not None:
+        with open(a.sft_anchor_jsonl) as af:
+            for line in af:
+                line = line.strip()
+                if not line:
+                    continue
+                rec = json.loads(line)
+                rec["is_sft_anchor"] = True
+                rec.setdefault("advantage", 0.0)
+                rec.setdefault("weight", 1.0)
+                samples.append(rec)
+                n_sft_anchors += 1
+
     order = random.Random(a.round_seed).sample(range(len(samples)), len(samples))
     with open(a.out / "samples.jsonl", "w") as f:
         for i in order:
@@ -327,28 +370,34 @@ def main():
     kinds = collections.Counter(AD.outcome_kind(r) for r in rows if r["status"] == "valid")
     stats = {
         "policy_version": a.policy_version, "mode": a.mode, "weight_mode": a.weight_mode,
+        "neg_cap_scope": a.neg_cap_scope, "neg_to_pos_cap": a.neg_to_pos_cap,
+        "max_abs_neg": a.max_abs_neg, "min_neg_turn": a.min_neg_turn, "all1_pos_adv": a.all1_pos_adv,
         "turns_per_episode": a.turns_per_episode, "round_seed": a.round_seed,
         "episodes": len(rows), "duplicate_transcripts_dropped": duplicates,
         "status": dict(status), "valid_outcomes": dict(kinds),
         "success_rate_valid": (sum(r["reward_terminal"] for r in rows if r["status"] == "valid") /
                                max(1, sum(1 for r in rows if r["status"] == "valid"))),
         "groups": len(gstats), "groups_used": dict(collections.Counter(g["used"] for g in gstats)),
-        "trained_episodes": len({s["episode"] for s in samples}), "samples": len(samples),
+        "trained_episodes": len({s["episode"] for s in samples if not s.get("is_sft_anchor")}),
+        "samples": len(samples), "rl_samples": len(samples) - n_sft_anchors, "sft_anchor_samples": n_sft_anchors,
+        "cap_scales_applied": {str(k): round(float(v), 6) for k, v in cap_scales.items()},
         "by_task": {k: dict(v) for k, v in sorted(by_task.items())},
+        "by_group_balance": post_by_group,
         "episode_elapsed_s": sorted(r.get("elapsed_s") or 0 for r in rows),
         "max_output_tokens": a.max_output_tokens, "max_total_tokens": a.max_total_tokens,
         "drop_post_success": a.drop_post_success,
         "long_turns_excluded": {"episodes": len(long_turns), "turns": sum(len(v) for v in long_turns.values())},
         "group_table": gstats,
     }
-    json.dump(stats, open(a.out / "round_stats.json", "w"), indent=1)
+    with open(a.out / "round_stats.json", "w") as sf:
+        json.dump(stats, sf, indent=1)
 
-    # Audit printout
     tot_pos_wA = sum(v["pos_wA"] for v in by_task.values())
     tot_neg_wA = sum(v["neg_wA"] for v in by_task.values())
     zero_mix_tasks = [t for t, v in sorted(by_task.items()) if v["mix_groups"] == 0]
-    print("Built %s/samples.jsonl: mode=%s weight_mode=%s samples=%d trained_eps=%d groups_used=%s" % (
-        a.out, a.mode, a.weight_mode, len(samples), stats["trained_episodes"], stats["groups_used"]))
+    print("Built %s/samples.jsonl: mode=%s weight_mode=%s neg_cap_scope=%s samples=%d (rl=%d sft_anchor=%d) trained_eps=%d groups_used=%s" % (
+        a.out, a.mode, a.weight_mode, a.neg_cap_scope, len(samples), stats["rl_samples"], n_sft_anchors,
+        stats["trained_episodes"], stats["groups_used"]))
     print("%-28s %4s %4s %4s %6s %6s %10s %10s" % ("Task", "MIX", "+Ep", "-Ep", "+Trn", "-Trn", "+sum(wA)", "-sum(wA)"))
     for t, v in sorted(by_task.items(), key=lambda kv: (-kv[1]["mix_groups"], kv[0])):
         print("%-28s %4d %4d %4d %6d %6d %+10.1f %+10.1f" % (
@@ -357,6 +406,41 @@ def main():
     print("TOTAL weighted adv balance: +%.1f vs %.1f (|neg/pos|=%.2fx)" % (tot_pos_wA, tot_neg_wA, ratio))
     if zero_mix_tasks:
         print("WARNING: 0-MIX tasks (completely absent from training!): %s" % zero_mix_tasks, file=sys.stderr)
+    return stats
+
+
+def make_arg_parser():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", required=True, type=Path)
+    ap.add_argument("--policy-version", required=True)
+    ap.add_argument("--round-seed", required=True, type=int)
+    ap.add_argument("--mode", choices=("drgrpo", "grpo", "rloo", "success"), default="drgrpo",
+                    help="Group advantage estimator (default: drgrpo, mean-centered per Appendix F.1)")
+    ap.add_argument("--weight-mode", choices=("token-mean", "episode-token-mean", "episode-mean"), default="episode-token-mean",
+                    help="Loss aggregation weighting (episode-token-mean = token-mean inside episode + 1/L_i normalization)")
+    ap.add_argument("--turns-per-episode", type=int, default=64)
+    ap.add_argument("--max-neg-turns", type=int, default=12, help="cap sampled turns on negative episodes (0=no cap) to prevent long looping bloat")
+    ap.add_argument("--group-size", type=int, required=True, help="episodes launched per group; missing ones count as invalid")
+    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--adapter", default="result_json", help="harness adapter (default: result_json)")
+    ap.add_argument("--max-output-tokens", type=int, default=0)
+    ap.add_argument("--drop-post-success", action="store_true")
+    ap.add_argument("--max-total-tokens", type=int, default=48000)
+    ap.add_argument("--min-neg-turn", type=int, default=1, help="0-indexed turn floor for negative gradients (1 = exempt Turn 0, incl. 1-turn failures)")
+    ap.add_argument("--neg-to-pos-cap", type=float, default=0.18, help="max |neg_wA| / pos_wA cap (Zero-Unlearning guardrail; <0 disables)")
+    ap.add_argument("--neg-cap-scope", choices=("task", "group"), default="task",
+                    help="Granularity for negative-to-positive advantage mass cap (task = per-task as used in training; group = per-group)")
+    ap.add_argument("--max-abs-neg", type=float, default=0.25, help="clip negative episode advantage to >= -max_abs_neg (0=disable)")
+    ap.add_argument("--all1-pos-adv", type=float, default=0.0,
+                    help="optional gentle positive adv for ALL1 <=8-turn wins (default: 0.0 = strict zero-variance filtering per Appendix F.1)")
+    ap.add_argument("--sft-anchor-jsonl", type=Path, default=None,
+                    help="optional JSONL of SFT anchor turns to mix into samples.jsonl with is_sft_anchor=True")
+    return ap
+
+
+def main():
+    a = make_arg_parser().parse_args()
+    build_round(a)
 
 
 if __name__ == "__main__":

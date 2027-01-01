@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Policy update for one RL round: PPO-style loss on per-turn samples built by rl/build_round.py.
+"""Policy update for one RL round: guarded PPO / Dr.GRPO + optional reference-policy Schulman KL
++ optional synchronous SFT anchor CE mixing on per-turn samples built by rl/build_round.py.
 
 Model / sharding / numerics follow FSDP2 hybrid sharding (shard within node, replicate
 across nodes; fp32 master weights, bf16 compute, cast_forward_inputs=False, gradient checkpointing, LLM +
@@ -8,18 +9,29 @@ merger trained, ViT frozen, dummy-image pre-hook for text-only samples, one cros
 A sample = one planner request of one episode: input = vLLM's prompt_token_ids + vLLM's output token ids
 (exactly what was sampled; the prompt is re-rendered with the HF processor like the SFT loader and must be
 identical to vLLM's ids -- gate A, checked on every sample), images through the same processor call.
+Rows marked `"is_sft_anchor": true` (from `build_round.py --sft-anchor-jsonl`) receive synchronous SFT
+cross-entropy supervision scaled by `--sft_anchor_weight` inside each optimizer step.
 
-Round = (1) pre-pass: log pi_old(token) under the round's starting weights for every sample (no grad);
-gate-B statistics against the vLLM logprobs; (2) ceil(N / global_batch) optimizer steps, each sample used once
-(--tail_batch merge: floor(N / global_batch) steps, the partial last batch joins the last step; see rl/plan.py).
+Round = (1) pre-pass: log pi_old(token) under the round's starting weights for every RL sample (no grad);
+optional frozen reference pass (`--ref_model_path`) for log pi_ref(token) when `--kl_beta > 0`
+(defaulting to `pi_ref = pi_old` when `--ref_model_path` is omitted); gate-B statistics against vLLM logprobs;
+(2) ceil(N / global_batch) optimizer steps, each sample used once (`--tail_batch merge`: floor(N / global_batch)
+steps, the partial last batch joins the last step; see rl/plan.py).
 
-Loss per token t of sample s (episode e, k_e sampled turns, T_s output tokens, advantage A_e):
-    r_t   = exp(logp_t - logp_old_t)
-    l_t   = max(-A r_t, -A clip(r_t, 1-eps_low, 1+eps_high)); for A < 0 also min(l_t, -A * dual_clip)
-            (dual-clip PPO, Ye et al., AAAI 2020)
-    w_t   = min(exp(logp_old_t - logp_vllm_t), tis_cap)            (truncated IS: trainer vs sampler)
-    loss_step = sum_s (1/k_e) * mean_t (w_t l_t) / sum_s (1/k_e)    (episode-mean, turn-mean, token-mean)
-No KL term, no entropy bonus. Constant learning rate.
+Per-step objective (matching Paper Eq. 19 & Appendix F.2):
+    L_step = L_RL + lambda_anc * L_SFT_anchor
+where for each RL sample s (turn weight w_s, advantage A_s, output token t):
+    r_t    = exp(logp_t - logp_old_t)
+    l_pg,t = max(-A_s r_t, -A_s clip(r_t, 1-eps_low, 1+eps_high));
+             for A_s < 0 and dual_clip > 0 also min(l_pg,t, -A_s * dual_clip)
+    w_t    = min(exp(logp_old_t - logp_vllm_t), tis_cap) if not --no_tis else 1.0
+    kl_t   = exp(logp_ref_t - logp_t) - (logp_ref_t - logp_t) - 1.0   (Schulman k3 KL, if kl_beta > 0)
+    l_t    = tw_t * (w_t * l_pg,t + kl_beta * kl_t)
+    L_RL   = sum_{s in RL} w_s * mean_t(l_t) / sum_{s in RL} w_s
+and for synchronous SFT anchor samples (when sft_anchor_weight > 0):
+    L_SFT_anchor = sum_{s in SFT} w_s * mean_t(-tw_t * logp_t) / sum_{s in SFT} w_s
+Constant learning rate. Each optimizer step logs pg_loss, kl_loss, sft_anchor_loss, kl_ref, approx_kl,
+clipfrac, ratio_mean, tis_mean, and grad_norm.
 
 --ce_chunk C (0 = off): long outputs (e.g. CaP-X, whose model calls return the whole reasoning, up to 32,768 tokens) do
 not fit on a GPU with all logits at once (T_out x 248k vocabulary in fp32, plus their gradient). With C > 0 the output
@@ -49,7 +61,7 @@ from transformers import AutoProcessor, AutoModelForImageTextToText
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sft"))
 from chat_dataset import prepare_messages  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rl_loss import ppo_token_loss  # noqa: E402
+from rl_loss import ppo_token_loss, sft_anchor_token_loss  # noqa: E402
 from plan import balanced_plan, stride_plan, busiest_over_mean, n_steps_for, step_rows, step_gas  # noqa: E402
 
 p = argparse.ArgumentParser()
@@ -62,10 +74,22 @@ p.add_argument("--mirror_dir", default=None, help="copy of the output dir on sha
 p.add_argument("--lr", type=float, default=1e-6)
 p.add_argument("--global_batch", type=int, default=64)
 p.add_argument("--gpus_per_node", type=int, default=4)
-p.add_argument("--eps_low", type=float, default=0.2)
-p.add_argument("--eps_high", type=float, default=0.28)
-p.add_argument("--dual_clip", type=float, default=3.0)
-p.add_argument("--tis_cap", type=float, default=2.0)
+p.add_argument("--eps_low", "--eps-low", type=float, default=0.2)
+p.add_argument("--eps_high", "--eps-high", type=float, default=0.28)
+p.add_argument("--dual_clip", "--dual-clip", type=float, default=3.0,
+               help="dual-clip ceiling for A < 0 (<= 0 disables dual-clip)")
+p.add_argument("--tis_cap", "--tis-cap", type=float, default=2.0,
+               help="truncated importance sampling cap (used unless --no_tis)")
+p.add_argument("--no_tis", "--no-tis", action="store_true",
+               help="disable rollout-correction TIS (sets w_t = 1, as in LIBERO/RoboTwin Table 9)")
+p.add_argument("--kl_beta", "--kl-beta", type=float, default=0.0,
+               help="Schulman k3 KL penalty weight beta toward pi_ref (e.g., 0.055-0.060 for LIBERO/RoboTwin, 0.0 for RoboDojo)")
+p.add_argument("--ref_model_path", "--ref-model-path", default=None,
+               help="optional frozen reference HF checkpoint for KL (defaults to round-start pi_old when omitted)")
+p.add_argument("--sft_anchor_weight", "--sft-anchor-weight", type=float, default=0.0,
+               help="synchronous SFT anchor CE weight lambda_anc on samples marked is_sft_anchor=True (e.g., 0.20-0.22)")
+p.add_argument("--think_loss_weight", "--think-loss-weight", type=float, default=1.0,
+               help="relative token weight on reasoning tokens before </think> (0.60 on LIBERO/RoboTwin, 1.00 on RoboDojo)")
 p.add_argument("--max_steps", type=int, default=-1, help="test only: stop after this many optimizer steps")
 p.add_argument("--no_save", action="store_true")
 p.add_argument("--dataloader_workers", type=int, default=4)
@@ -101,6 +125,8 @@ cpu_pg = dist.new_group(backend="gloo", timeout=timedelta(minutes=60))
 log0 = lambda *a: print(*a, flush=True) if rank == 0 else None
 
 processor = AutoProcessor.from_pretrained(args.model_path)
+_te_ids = processor.tokenizer.encode("</think>", add_special_tokens=False)
+THINK_END_ID = int(_te_ids[0]) if len(_te_ids) == 1 else None
 rows = [json.loads(l) for l in open(args.samples)]
 N = len(rows)
 # Loss denominator of a step: the all-reduced sum of the step's sample weights (uniform 1/k weights per episode).
@@ -109,6 +135,8 @@ n_steps = n_steps_for(N, args.global_batch, args.tail_batch)
 if args.max_steps > 0:
     n_steps = min(n_steps, args.max_steps)
 log0(f"[rl] samples={N} world={world} nodes={nodes} gas={gas} steps={n_steps} normalization={NORMALIZATION}"
+     f" kl_beta={args.kl_beta} sft_anchor_weight={args.sft_anchor_weight} think_w={args.think_loss_weight}"
+     f" use_tis={not args.no_tis} dual_clip={args.dual_clip}"
      + (f" tail_batch={args.tail_batch}" if args.tail_batch != "own" else ""))
 if args.tail_batch == "merge" and args.plan != "stride":
     raise ValueError("--tail_batch merge: only --plan stride is implemented")
@@ -128,13 +156,22 @@ class RLDataset(torch.utils.data.Dataset):
         tools = rec["request"].get("tools")
         prefix = processor.apply_chat_template(msgs, tools=tools, add_generation_prompt=True, tokenize=False)
         enc = processor(text=[prefix], images=images if images else None, return_tensors="pt")
+        is_sft = bool(r.get("is_sft_anchor", False))
         p_ids = enc["input_ids"][0]
-        ok = p_ids.tolist() == rec["prompt_token_ids"]  # gate A on every sample
+        ok = True if is_sft else (p_ids.tolist() == rec["prompt_token_ids"])  # gate A on every RL sample
         o_ids = torch.tensor(rec["output_token_ids"], dtype=p_ids.dtype)
+        lp_vllm_raw = rec.get("output_logprobs")
+        lp_vllm = torch.tensor(lp_vllm_raw, dtype=torch.float32) if lp_vllm_raw is not None else torch.zeros(o_ids.numel(), dtype=torch.float32)
+        think_mask = torch.zeros(o_ids.numel(), dtype=torch.bool)
+        if THINK_END_ID is not None:
+            hits = (o_ids == THINK_END_ID).nonzero(as_tuple=False)
+            if hits.numel() > 0:
+                think_mask[: int(hits[0].item()) + 1] = True
         out = {"input_ids": torch.cat([p_ids, o_ids])[None], "attention_mask": torch.ones(1, p_ids.numel() + o_ids.numel(), dtype=torch.long),
-               "n_prompt": p_ids.numel(), "lp_vllm": torch.tensor(rec["output_logprobs"], dtype=torch.float32),
-               "advantage": float(r["advantage"]), "weight": float(r["weight"]) if ok else 0.0, "gate_a_ok": ok,
-               "key": f"{r['episode']}:{r['turn']}", "idx": i}
+               "n_prompt": p_ids.numel(), "lp_vllm": lp_vllm, "think_mask": think_mask,
+               "advantage": float(r.get("advantage", 0.0)), "weight": float(r.get("weight", 1.0)) if ok else 0.0,
+               "gate_a_ok": ok, "is_sft_anchor": is_sft,
+               "key": f"{r.get('episode', 'sft')}:{r.get('turn', i)}", "idx": i}
         if images:
             out["pixel_values"] = enc["pixel_values"]
             out["image_grid_thw"] = enc["image_grid_thw"]
@@ -316,13 +353,16 @@ def forward_logp(b):
     return -F.cross_entropy(logits, y, reduction="none"), logits, None
 
 
-# ---- (1) pre-pass: pi_old under the round's starting weights; gate-B statistics ----
+# ---- (1) pre-pass: pi_old (and optional pi_ref) under starting weights; gate-B statistics ----
 t0 = time.time()
 model.eval()
 old = {}
+ref_lps = {}
 if MID is not None:
     mine = torch.load(os.path.join(args.mid_resume, f"old_rank{rank}.pt"))
-    old = mine["old"]; torch.set_rng_state(mine["rng_cpu"]); torch.cuda.set_rng_state(mine["rng_cuda"])
+    old = mine["old"]
+    ref_lps = mine.get("ref", {})
+    torch.set_rng_state(mine["rng_cpu"]); torch.cuda.set_rng_state(mine["rng_cuda"])
     gate_b = MID["gate_b"] if rank == 0 else None
 gateb_local = {"n_tok": 0, "sum_abs": 0.0, "max_abs": 0.0, "n_out_08_125": 0, "abs_list": [], "gate_a_bad": 0, "n_samples": 0}
 with torch.no_grad():
@@ -330,15 +370,41 @@ with torch.no_grad():
         b = to_cuda(b)
         lp, _, _ = forward_logp(b)
         lp = lp.cpu()
-        if not real:
+        if not real or b["is_sft_anchor"]:
             continue
         old[b["idx"]] = lp
+        if args.kl_beta > 0.0 and not args.ref_model_path:
+            ref_lps[b["idx"]] = lp.to(torch.float16)
         d = (lp - b["lp_vllm"].cpu())
         a = d.abs()
         gateb_local["n_tok"] += a.numel(); gateb_local["sum_abs"] += float(a.sum()); gateb_local["max_abs"] = max(gateb_local["max_abs"], float(a.max()))
         gateb_local["n_out_08_125"] += int(((d.exp() < 0.8) | (d.exp() > 1.25)).sum())
         gateb_local["abs_list"].extend(a.tolist()[:4096])
         gateb_local["gate_a_bad"] += int(not b["gate_a_ok"]); gateb_local["n_samples"] += 1
+if MID is None and args.kl_beta > 0.0 and args.ref_model_path:
+    # Two-phase zero-extra-VRAM reference pass: compute fp16 CPU ref_logp under frozen pi_ref, then free ref model.
+    log0(f"[rl] computing frozen pi_ref logprobs from {args.ref_model_path} for Schulman KL (beta={args.kl_beta})")
+    ref_model = AutoModelForImageTextToText.from_pretrained(args.ref_model_path, dtype=torch.bfloat16, attn_implementation="sdpa")
+    ref_model.config.use_cache = False
+    for mod in ref_model.modules():
+        if type(mod).__name__ in ("Qwen3_5DecoderLayer", "Qwen3_5VisionBlock"):
+            fully_shard(mod, mesh=mesh, mp_policy=mp)
+    fully_shard(ref_model, mesh=mesh, mp_policy=mp)
+    ref_model.model.register_forward_pre_hook(_text_only_pre_hook, with_kwargs=True)
+    ref_model.eval()
+    with torch.no_grad():
+        for (i, real), b in zip(plan, make_loader()):
+            b = to_cuda(b)
+            ids = b["input_ids"]; P = b["n_prompt"]; T = ids.shape[1]
+            keep = torch.arange(P - 1, T - 1, device=ids.device)
+            kw = {k: b[k] for k in ("input_ids", "attention_mask", "pixel_values", "image_grid_thw", "mm_token_type_ids") if k in b}
+            y = ids[0, P:]
+            out_r = ref_model(**kw, logits_to_keep=keep, use_cache=False)
+            lp_r = -F.cross_entropy(out_r.logits[0].float(), y, reduction="none")
+            if real and not b["is_sft_anchor"]:
+                ref_lps[b["idx"]] = lp_r.cpu().to(torch.float16)
+    del ref_model
+    torch.cuda.empty_cache()
 # pad ranks so every rank runs the same number of forward/backward passes (FSDP collectives stay in step)
 allb = [None] * world
 dist.all_gather_object(allb, gateb_local, group=cpu_pg)
@@ -411,7 +477,7 @@ def save_mid(step):
     dist.barrier()
     sd_m, sd_o = get_state_dict(model, opt)
     dcp.save({"model": sd_m, "optim": sd_o}, checkpoint_id=os.path.join(d, "dcp"), process_group=cpu_pg)
-    torch.save({"old": old, "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state()}, os.path.join(d, f"old_rank{rank}.pt"))
+    torch.save({"old": old, "ref": ref_lps, "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state()}, os.path.join(d, f"old_rank{rank}.pt"))
     if rank == 0:
         json.dump({"step": step, "n_steps": n_steps, "world": world, "gas": gas, "N": N, "global_batch": args.global_batch, "plan": args.plan,
                    "tail_batch": args.tail_batch,
@@ -438,50 +504,92 @@ else:
     it = zip(plan, make_loader())
 for s in range(S0, n_steps):
     ts = time.time()
-    micro, weights, reals = [], [], []
+    micro, weights, reals, is_sfts = [], [], [], []
     for _ in range(GS[s]):
         (i, real), b = next(it)
-        micro.append(b); weights.append(b["weight"] if real else 0.0); reals.append(real)
-    D = torch.tensor(float(sum(weights)), device="cuda"); dist.all_reduce(D)
-    D_actual = float(D)
-    D = D_actual
-    D = max(float(D), 1e-8)
-    stats = {"clipfrac": 0.0, "approx_kl": 0.0, "ratio_mean": 0.0, "tis_mean": 0.0}
-    loss_sum = torch.zeros((), device="cuda", dtype=torch.float64)
+        micro.append(b)
+        weights.append(b["weight"] if real else 0.0)
+        reals.append(real)
+        is_sfts.append(bool(b["is_sft_anchor"]))
+    rl_w_local = sum(w for w, sf in zip(weights, is_sfts) if not sf)
+    sft_w_local = sum(w for w, sf in zip(weights, is_sfts) if sf)
+    D_vec = torch.tensor([float(rl_w_local), float(sft_w_local)], device="cuda", dtype=torch.float64)
+    dist.all_reduce(D_vec)
+    D_rl_actual = float(D_vec[0]); D_sft_actual = float(D_vec[1])
+    D_rl = max(D_rl_actual, 1e-8)
+    D_sft = max(D_sft_actual, 1e-8)
+    stats = {"clipfrac": 0.0, "approx_kl": 0.0, "kl_ref": 0.0, "pg_loss": 0.0, "kl_loss": 0.0,
+             "ratio_mean": 0.0, "tis_mean": 0.0, "n_rl": 0.0, "sft_ce": 0.0, "n_sft": 0.0}
+    rl_loss_sum = torch.zeros((), device="cuda", dtype=torch.float64)
+    sft_loss_sum = torch.zeros((), device="cuda", dtype=torch.float64)
     ent_sum = torch.zeros((), device="cuda", dtype=torch.float64)
     ntok = torch.zeros((), device="cuda", dtype=torch.float64)
     for k, b in enumerate(micro):
         model.set_requires_all_reduce(k == GS[s] - 1)
         b = to_cuda(b)
         lp, logits, ent_s = forward_logp(b)
-        if args.tail_batch != "own" and reals[k] and b["idx"] not in old:   # plan and pre-pass table disagree: never train with ratio 1
-            print(f"[rl] rank {rank}: no pi_old for sample {b['idx']} at step {s + 1} -> abort", flush=True)
-            os._exit(14)
-        lp_old = old[b["idx"]].cuda() if b["idx"] in old else lp.detach()
-        lt, st = ppo_token_loss(lp, lp_old, b["lp_vllm"], b["advantage"], args.eps_low, args.eps_high, args.dual_clip, args.tis_cap)
-        sample_loss = lt.mean() * weights[k]
-        (sample_loss / D * world).backward()
+        tmask = b.get("think_mask")
+        if is_sfts[k]:
+            lt, st_sft = sft_anchor_token_loss(lp, think_mask=tmask, think_weight=args.think_loss_weight)
+            sft_w = weights[k] * float(args.sft_anchor_weight)
+            sample_loss = lt.mean() * sft_w
+            (sample_loss / D_sft * world).backward()
+            sft_loss_sum += sample_loss.detach().double()
+            if weights[k] > 0:
+                stats["sft_ce"] += st_sft["sft_ce"]
+                stats["n_sft"] += 1.0
+        else:
+            if args.tail_batch != "own" and reals[k] and b["idx"] not in old:   # plan and pre-pass table disagree: never train with ratio 1
+                print(f"[rl] rank {rank}: no pi_old for sample {b['idx']} at step {s + 1} -> abort", flush=True)
+                os._exit(14)
+            lp_old = old[b["idx"]].cuda() if b["idx"] in old else lp.detach()
+            lp_ref = ref_lps[b["idx"]].float().cuda() if (args.kl_beta > 0.0 and b["idx"] in ref_lps) else None
+            lt, st = ppo_token_loss(
+                lp, lp_old, b["lp_vllm"], b["advantage"],
+                eps_low=args.eps_low, eps_high=args.eps_high,
+                dual_clip=args.dual_clip, tis_cap=args.tis_cap,
+                use_tis=(not args.no_tis), lp_ref=lp_ref, kl_beta=args.kl_beta,
+                think_mask=tmask, think_weight=args.think_loss_weight,
+            )
+            sample_loss = lt.mean() * weights[k]
+            (sample_loss / D_rl * world).backward()
+            rl_loss_sum += sample_loss.detach().double()
+            if weights[k] > 0:
+                for kk in ("clipfrac", "approx_kl", "kl_ref", "pg_loss", "kl_loss", "ratio_mean", "tis_mean"):
+                    stats[kk] += st[kk]
+                stats["n_rl"] += 1.0
         with torch.no_grad():
             ent_sum += (_entropy_sum(logits) if logits is not None else ent_s) * (weights[k] > 0)
             ntok += lp.numel() * (weights[k] > 0)
-        loss_sum += sample_loss.detach().double()
-        for kk in stats:
-            stats[kk] += st[kk] / GS[s]
         del logits
-    t = torch.tensor([float(loss_sum), float(ent_sum), float(ntok)] + [stats[k] for k in stats], device="cuda", dtype=torch.float64)
+    stat_keys = ("clipfrac", "approx_kl", "kl_ref", "pg_loss", "kl_loss", "ratio_mean", "tis_mean", "n_rl", "sft_ce", "n_sft")
+    t = torch.tensor([float(rl_loss_sum), float(sft_loss_sum), float(ent_sum), float(ntok)] + [stats[k] for k in stat_keys], device="cuda", dtype=torch.float64)
     dist.all_reduce(t)
     gn = torch.nn.utils.clip_grad_norm_([p for _, p in trainable], 1.0)
     gn = float(gn.full_tensor() if hasattr(gn, "full_tensor") else gn)
-    if not (math.isfinite(float(t[0])) and math.isfinite(gn)):
+    rl_term = float(t[0]) / D_rl if D_rl_actual > 0 else 0.0
+    sft_term = float(t[1]) / D_sft if D_sft_actual > 0 else 0.0
+    total_loss = rl_term + sft_term
+    if not (math.isfinite(total_loss) and math.isfinite(gn)):
         # a timed-out collective can let the step finish with a non-finite loss: never apply or save that
         print(f"[rl] rank {rank}: non-finite loss/grad at step {s + 1} -> abort before the update", flush=True)
         os._exit(13)
     opt.step(); opt.zero_grad(set_to_none=True)
     if time.time() - ts > NCCL_T - 5:
         _slow["flag"] = True  # as long as a collective timeout: this step may have used incomplete gradients
-    rec = {"step": s + 1, "loss": round(float(t[0]) / D, 6), "entropy": round(float(t[1]) / max(float(t[2]), 1), 4), "grad_norm": round(gn, 4),
-           "clipfrac": round(float(t[3]) / world, 4), "approx_kl": round(float(t[4]) / world, 6), "ratio_mean": round(float(t[5]) / world, 4),
-           "tis_mean": round(float(t[6]) / world, 4), "weight_sum": round(D_actual, 4), "denominator": round(D, 4), "step_s": round(time.time() - ts, 1)}
+    n_rl_tot = max(float(t[11]), 1.0)
+    n_sft_tot = max(float(t[13]), 1.0)
+    rec = {
+        "step": s + 1, "loss": round(total_loss, 6), "rl_loss": round(rl_term, 6),
+        "pg_loss": round(float(t[7]) / n_rl_tot, 6), "kl_loss": round(float(t[8]) / n_rl_tot, 6),
+        "sft_anchor_loss": round(sft_term, 6), "sft_ce": round(float(t[12]) / n_sft_tot, 6) if float(t[13]) > 0 else 0.0,
+        "entropy": round(float(t[2]) / max(float(t[3]), 1.0), 4), "grad_norm": round(gn, 4),
+        "clipfrac": round(float(t[4]) / n_rl_tot, 4), "approx_kl": round(float(t[5]) / n_rl_tot, 6),
+        "kl_ref": round(float(t[6]) / n_rl_tot, 6), "ratio_mean": round(float(t[9]) / n_rl_tot, 4),
+        "tis_mean": round(float(t[10]) / n_rl_tot, 4),
+        "rl_weight_sum": round(D_rl_actual, 4), "sft_weight_sum": round(D_sft_actual, 4),
+        "step_s": round(time.time() - ts, 1),
+    }
     if args.tail_batch != "own":
         _lo, _hi = step_rows(s, N, args.global_batch, args.tail_batch); rec["rows"] = _hi - _lo
     history.append(rec)
