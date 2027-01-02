@@ -571,7 +571,7 @@ class NativeRoboDojoSession(Session):
         if res.get("after") is not None:
             self.bridge.state = res["after"]
         if res.get("ended"):
-            self.over = True
+            self.bridge.finished = True
         if res.get("unstable"):
             raise RuntimeError("infrastructure_failure: native evaluator marked layout unstable")
         return res
