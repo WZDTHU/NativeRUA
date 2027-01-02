@@ -6,7 +6,7 @@ This folder documents how **Native-RUA-9B** is evaluated on **[RUA-Leaderboards:
 
 ## 1. Harness Integration (`realtime.py` + `recorder.py`)
 
-Real-time world progression is integrated directly into the Native-RUA harness and activated only when `spec["backend"]["rua_realtime"] = True`:
+Set `spec["backend"]["rua_realtime"] = True` to advance the world while the model thinks. This also enables recording: the real-time wrapper needs the recorder to mark the waiting steps. Supply both paths below before resetting the episode. For recording alone, use `rua_record=True` without `rua_realtime`.
 
 - `src/nativerua/adapters/robodojo/backend.py`: loads official RUA-Leaderboards `recorder.py` and `realtime.py` (via `backend.rua_recorder_path` / `backend.rua_realtime_path` or `RUA_RECORDER_PATH` / `RUA_REALTIME_PATH`) and exposes the `realtime_spend` RPC to advance the simulator at 25 Hz while the agent thinks.
 - `src/nativerua/adapters/_common/worker.py`: registers `realtime_spend` in the native worker RPC table.

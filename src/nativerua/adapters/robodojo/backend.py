@@ -562,13 +562,14 @@ class Backend:
         self.native_actions = int(self.env.take_action_cnt[0])
         self._rua_recorder = None
         self._rua_saved = False
-        if self.options.get("rua_record", False) or os.environ.get("NATIVERUA_RUA_RECORD") == "1":
+        if (self.options.get("rua_realtime") or self.options.get("rua_record", False)
+                or os.environ.get("NATIVERUA_RUA_RECORD") == "1"):
             if 0 in getattr(self.env, "unstable_envs", set()):
                 raise RuntimeError("unstable_layout: native evaluator marked layout unstable at reset")
             import importlib.util
             rec_path = self.options.get("rua_recorder_path") or os.environ.get("RUA_RECORDER_PATH")
             if not rec_path:
-                raise ValueError("Set backend.rua_recorder_path or RUA_RECORDER_PATH when rua_record=True")
+                raise ValueError("Set backend.rua_recorder_path or RUA_RECORDER_PATH for rua_record or rua_realtime")
             spec_r = importlib.util.spec_from_file_location("_rua_recorder_mod", rec_path)
             mod_r = importlib.util.module_from_spec(spec_r)
             spec_r.loader.exec_module(mod_r)
